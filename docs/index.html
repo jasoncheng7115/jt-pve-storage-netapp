@@ -146,7 +146,7 @@
     <div class="hero__glow"></div>
     <div class="hero__glow-left"></div>
     <div class="hero__content">
-        <div class="hero__badge">v0.2.32 <span class="hero__badge-sep"></span> MIT License</div>
+        <div class="hero__badge">v0.2.33 <span class="hero__badge-sep"></span> MIT License</div>
         <h1 class="hero__title">jt-pve-storage-netapp</h1>
         <p class="hero__project-desc">
             <span class="lang-en">NetApp ONTAP SAN/iSCSI/FC Storage Plugin for Proxmox VE</span>
@@ -368,7 +368,15 @@
                     <span class="lang-en">Supported</span>
                     <span class="lang-zh">支援</span>
                 </span></td></tr>
-                <tr><td>9.1.6+</td><td>15</td><td>15</td><td><span class="status-badge status-badge--supported">
+                <tr><td>9.1.6 - 9.1.11</td><td>15</td><td>15</td><td><span class="status-badge status-badge--supported">
+                    <span class="lang-en">Supported</span>
+                    <span class="lang-zh">支援</span>
+                </span></td></tr>
+                <tr><td>9.1.12 - 9.1.16</td><td>16</td><td>16</td><td><span class="status-badge status-badge--supported">
+                    <span class="lang-en">Supported</span>
+                    <span class="lang-zh">支援</span>
+                </span></td></tr>
+                <tr><td>9.1.18+ (Proxmox VE 9.3)</td><td>17</td><td>17</td><td><span class="status-badge status-badge--supported">
                     <span class="lang-en">Supported</span>
                     <span class="lang-zh">支援</span>
                 </span></td></tr>
@@ -541,7 +549,7 @@
                 <span class="lang-en">Install the plugin package</span>
                 <span class="lang-zh">安裝 plugin 套件</span>
             </div>
-            <pre><span class="cmd">dpkg</span> <span class="flag">-i</span> jt-pve-storage-netapp_0.2.32-1_all.deb</pre>
+            <pre><span class="cmd">dpkg</span> <span class="flag">-i</span> jt-pve-storage-netapp_0.2.33-1_all.deb</pre>
             <p>
                 <span class="lang-en">The plugin automatically configures multipath and reloads Proxmox VE services (pvedaemon, pvestatd, pveproxy).</span>
                 <span class="lang-zh">Plugin 會自動設定 multipath 並重新載入 Proxmox VE 服務（pvedaemon、pvestatd、pveproxy）。</span>
@@ -615,7 +623,7 @@
                 <span class="lang-en">Install new package</span>
                 <span class="lang-zh">安裝新套件</span>
             </div>
-            <pre><span class="cmd">dpkg</span> <span class="flag">-i</span> jt-pve-storage-netapp_0.2.32-1_all.deb</pre>
+            <pre><span class="cmd">dpkg</span> <span class="flag">-i</span> jt-pve-storage-netapp_0.2.33-1_all.deb</pre>
         </div>
     </div>
     <div class="step">
@@ -694,8 +702,8 @@
 # netapp1     netappontap    active  ...     ...   ...</span></pre>
 
     <div class="alert alert--info">
-        <span class="lang-en"><strong>Note:</strong> This is a custom/third-party storage plugin. It is NOT listed in the Web UI "Add Storage" dropdown -- storage must be added via CLI (<code>pvesm add</code>). After adding, the storage will appear in the Web UI storage list and support all VM operations normally.</span>
-        <span class="lang-zh"><strong>注意：</strong>這是第三方自訂儲存 plugin，不會出現在 Web UI 的「新增儲存」下拉選單中 -- 必須透過 CLI (<code>pvesm add</code>) 新增。新增後，儲存會出現在 Web UI 的儲存清單中，並正常支援所有 VM 操作。</span>
+        <span class="lang-en"><strong>Note:</strong> On Proxmox VE 9.3 and later the storage can also be added in the Web UI, under Datacenter &gt; Storage &gt; Add &gt; Custom Plugins &gt; NetApp ONTAP. On 9.0 to 9.2 it is NOT listed in the "Add Storage" menu, so add it via CLI (<code>pvesm add</code>). Either way, the storage then appears in the Web UI storage list and supports all VM operations normally.</span>
+        <span class="lang-zh"><strong>注意</strong>：Proxmox VE 9.3 以上也可以在 Web UI 新增，位置是「資料中心 &gt; 儲存 &gt; 新增 &gt; Custom Plugins &gt; NetApp ONTAP」。9.0 到 9.2 的「新增儲存」選單不會列出本外掛，請透過 CLI (<code>pvesm add</code>) 新增。無論哪種方式，新增後儲存都會出現在 Web UI 的儲存清單中，並正常支援所有 VM 操作。</span>
     </div>
 </section>
 
@@ -1455,6 +1463,15 @@
         <span class="lang-en">Version history. For full details see <a href="https://github.com/jasoncheng7115/jt-pve-storage-netapp/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</span>
         <span class="lang-zh">版本紀錄。完整內容請參閱 <a href="https://github.com/jasoncheng7115/jt-pve-storage-netapp/blob/main/CHANGELOG_zh-TW.md">CHANGELOG_zh-TW.md</a>。</span>
     </p>
+
+    <div class="changelog-entry">
+        <div class="changelog-version">v0.2.33 <span class="changelog-tag changelog-tag--fix">Fix</span></div>
+        <div class="changelog-date">2026-12-23</div>
+        <div class="changelog-summary">
+            <span class="lang-en"><strong>Proxmox VE 9.3 support.</strong> <strong>1.</strong> The plugin now reports storage API up to 17, so 9.3 (and 9.2 nodes on libpve-storage-perl 9.1.12 or later) no longer print &quot;implementing an older storage API&quot; every time the storage layer loads, including in the output of <code>pvesm</code> and <code>qm</code>. <strong>2.</strong> <code>volume_import</code> accepted a raw+size stream that ended before its announced size, leaving a partially written disk; it now refuses a stream that is shorter or longer than announced and removes the half-written volume. <strong>3.</strong> The new 9.3 SAN view (Node &gt; SAN) can wipe this plugin&#39;s LUNs, because it cannot tell they belong to a storage. Set <code>target</code> to the SVM&#39;s iSCSI target IQN and it refuses; the plugin logs the exact command once a day where it is missing or wrong. Upgrade every node first: an older plugin rejects the property and drops it when it writes <code>storage.cfg</code>. FC has no equivalent. <strong>4.</strong> In the 9.3 Web UI the storage type is listed as NetApp ONTAP, its fields have labels, and the timeouts and safety switches are under Advanced.</span>
+            <span class="lang-zh"><strong>支援 Proxmox VE 9.3。</strong><strong>一、</strong>外掛最高回報 storage API 17，9.3（以及使用 libpve-storage-perl 9.1.12 以上的 9.2 節點）每次載入儲存層時不再印出「implementing an older storage API」，<code>pvesm</code>、<code>qm</code> 的輸出也不會再出現。<strong>二、</strong><code>volume_import</code> 會接受在宣告大小之前就結束的 raw+size 串流，留下寫到一半的磁碟；現在串流比宣告短或長都會拒絕，並移除寫到一半的 volume。<strong>三、</strong>9.3 新增的 SAN 檢視（節點 &gt; SAN）無法判斷本外掛的 LUN 屬於哪個儲存，因此可以抹除它們。把 <code>target</code> 設為 SVM 的 iSCSI target IQN 後就會拒絕；沒有設定或設錯時，外掛每天在日誌記錄一次完整指令。請先升級所有節點：舊版外掛不接受這個屬性，而且寫入 <code>storage.cfg</code> 時會把它拿掉。FC 沒有對應的做法。<strong>四、</strong>在 9.3 的 Web UI 中，儲存類型會顯示為 NetApp ONTAP，欄位都有標籤，各項逾時和安全開關放在進階區。</span>
+        </div>
+    </div>
 
     <div class="changelog-entry">
         <div class="changelog-version">v0.2.32 <span class="changelog-tag changelog-tag--fix">Fix</span></div>

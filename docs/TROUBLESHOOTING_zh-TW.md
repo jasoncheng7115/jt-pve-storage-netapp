@@ -68,6 +68,10 @@ journalctl -xeu pvedaemon | grep -i "netapp\|plugin\|error"
 **解決方式**：
 此為告知性警告，外掛仍可運作。若要消除警告，請升級至最新版外掛。
 
+外掛回報的是它自己和執行中的 Proxmox VE 都支援的最高 storage API 版本，所以只有 Proxmox VE 比外掛新的時候才會出現這個警告。0.2.33 支援到 APIVER 17（Proxmox VE 9.3，libpve-storage-perl 9.1.18 以上）。Proxmox VE 9.2 的節點如果已更新到 libpve-storage-perl 9.1.12 至 9.1.16（APIVER 16），搭配 0.2.32 以前的版本也會看到這個警告。
+
+升級外掛後，請在每個節點執行 `systemctl restart pvedaemon pvestatd pveproxy`。`reload` 不會載入新的程式碼。
+
 ---
 
 ## 儲存設定問題
@@ -483,6 +487,37 @@ done
 | 執行 `multipath -F` 後手動 LVM 消失 | `-F` 清除了閒置節點上未使用的 map | `systemctl reload multipathd` |
 | 遷移 VM 至「故障」節點仍顯示儲存離線 | LVM 外掛不會自動重新掃描 multipath | 同上 + `pvesm set <id> --disable 0` 重新啟用 |
 | 遠端節點刪除後本外掛出現殘留 | 其他節點不知道 LUN 已消失 | v0.2.2 自動處理；舊版需手動清除 |
+
+---
+
+## Proxmox VE 9.3：SAN 檢視與叢集 multipath
+
+### SAN 檢視讓本外掛的 LUN 可以被抹除
+
+**症狀**：在**節點 > SAN** 中，屬於本儲存的 NETAPP LUN 顯示 `usage: unused`、沒有 `used-by-storage`、`multipath: unmanaged`，而且可以執行**抹除**和**建立 volume group**。
+
+**原因**：SAN 檢視是 Proxmox VE 9.3 新增的功能。它認定 LUN 使用中的情況有：上面有 LVM volume group、經由某個儲存 `target` 所指定的 iSCSI target 存取、屬於 NVMe-oF 儲存、是 LVM base volume，或者**目前檢視的這個節點**上有程序以寫入模式開著它。Proxmox VE 沒有提供任何方式讓第三方外掛宣告自己的 LUN。在 `per-node` igroup 模式下，每顆 LUN 都映射到所有節點，所以在 guest 沒有執行的其他節點上，它的磁碟看起來都是未使用。**抹除它就等於毀掉這個 guest 的磁碟。**
+
+**解決方式（iSCSI）**：把 `target` 設為 SVM 的 iSCSI target IQN（請參考設定參考中的 `target` 選項）：
+
+```bash
+pvesm set <storeid> --target <SVM 的 target IQN>
+```
+
+設定後，SAN 檢視會拒絕抹除這些 LUN、拒絕在上面建立 volume group，並顯示這個儲存是它們的擁有者。0.2.33 起，沒有設定 `target` 的節點每天會在日誌裡記錄一次完整指令。
+
+請先把**每個**節點的外掛升到 0.2.33。跑舊版外掛的節點每次讀取設定都會印出 `unexpected property 'target'`，而且只要它寫入 `storage.cfg`，就會把 `target` 拿掉。
+
+**FC**：沒有對應的做法。FC LUN 沒有 target IQN，SAN 檢視無法得知哪些 FC LUN 屬於本外掛。FC 儲存絕對不要從 SAN 檢視抹除或重新利用 NETAPP LUN。請先在 ONTAP 上確認這顆 LUN（`lun show -serial <serial>`，serial 是 WWID 的一部分）。
+
+### Proxmox VE 寫入的 multipath drop-in
+
+Proxmox VE 9.3 可以在叢集層級管理 multipath。管理員使用這個功能時，它會寫入 `/etc/multipath/conf.d/pve-defaults.conf`（`auto_resize grow_only`）、`pve-overrides.conf` 和 `pve-aliases.conf`；這些檔案有變動時，`pvestatd` 會執行 `multipathd reconfigure`。本外掛的 postinst 只寫 `/etc/multipath.conf`，從不寫 `pve-*.conf`，兩者不會衝突。不過其中兩項設定會影響本外掛的裝置：
+
+- **不要把本外掛的 LUN 加進 Proxmox VE 的 multipath 清單並設定 `alias`。** 外掛一律用 `/dev/mapper/<wwid>` 找裝置。設了 alias，map 就會改名，外掛就找不到執行中 guest 的磁碟。只加入、不設 alias 不會影響外掛，但也不能防止 LUN 被抹除（只有 `target` 能）。
+- **叢集層級的 overrides 也會套用到 NETAPP 裝置。** multipath 的 `overrides` 區段優先於 NETAPP 的 `device` 區段。請讓其中的 `no_path_retry` 保持有限值，不要設成 `queue`（原因見上方「殘留的多重路徑裝置」）。
+
+`auto_resize grow_only` 與本外掛相容。調整大小之後，外掛仍會自己執行 `multipathd resize map`。
 
 ---
 

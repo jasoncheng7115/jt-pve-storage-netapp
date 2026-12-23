@@ -2402,6 +2402,8 @@ done
 # "implementing an older storage API" on every pvedaemon/pvestatd/pveproxy/pvesm load.
 ```
 
+Since 0.2.33 the APIVER 16/17 rows are covered by 39.1 (9.1.16 and later need a newer libpve-common-perl unpacked alongside).
+
 ### 31.3 PVE 9 storage-API contract checks (CORE)
 
 ```bash
@@ -3271,6 +3273,224 @@ grep -cF 'Seen on two checks' $S # Expected: 2  (both LIF messages)
 
 ---
 
+## 39. Proxmox VE 9.3: storage API 17, SAN view, truncated imports (0.2.33)
+
+Proxmox VE 9.3 (pve-manager 9.3.1, libpve-storage-perl 9.1.26) raised the storage
+API to APIVER 17 / APIAGE 8. Checked against the official `ApiChangeLog` and by
+loading the plugin against the unpacked 9.3 packages, without upgrading a node.
+Reported first by the sibling `jt-pve-storage-dellemc` project.
+
+1. **API version.** With `APIVERSION_MAX` at 15, every load of `PVE::Storage` printed
+   "implementing an older storage API" on 9.3, and on 9.2 nodes already updated to
+   libpve-storage-perl 9.1.12-9.1.16 (APIVER 16). The 16 and 17 deltas need no code
+   (see the comment above `APIVERSION_MAX`), so the maximum is now 17. The code
+   comment and CLAUDE.md had swapped 14 and 15; per ApiChangeLog, 14 is
+   `get_identity()` and 15 is `volume_resize()`'s `$snapname`.
+2. **`volume_import` accepted a cut-off stream.** It ran `dd ... status=none`, and dd
+   takes any end of its input as success, so a raw+size stream that ended before the
+   byte count in its header (a dropped remote-migration tunnel) produced a partially
+   written disk under a valid volid. Now `_import_raw_stream()` parses dd's byte count
+   and refuses a stream that is shorter **or longer** than announced, or whose count it
+   cannot read. 9.3 added the same check to its own import path.
+3. **The 9.3 SAN view offers this plugin's LUNs for wiping.** See the `target` option
+   in CONFIGURATION.md. `target` (the in-tree iSCSI property) is now usable; the
+   plugin compares it with ONTAP's target name once a day and logs a missing or wrong
+   value with the exact command. No ONTAP query and no config write are added.
+4. **The 9.3 Web UI dialog.** 9.3 lists third-party storage types under Datacenter >
+   Storage > Add > Custom Plugins and builds their dialog from
+   `GET /plugins/storage/plugin`: `plugindata()`'s `meta.display-name`,
+   `advanced-properties` and `hidden-properties`, and each property's `title`. The
+   plugin provided none of them, so the type showed as `netappontap` with raw key
+   names. 9.0-9.2 never read them, and `title` is a schema keyword from
+   libpve-common-perl 9.0.6 on.
+
+### 39.1 `api()` against every APIVER boundary (no ONTAP needed)
+
+Versions from 9.1.16 need a newer libpve-common-perl and pve-cluster than a 9.2 node
+has, so those are unpacked into the same tree:
+
+```bash
+W=$(mktemp -d); cd $W
+apt-get download libpve-common-perl pve-cluster libpve-cluster-perl >/dev/null 2>&1   # 9.3 versions
+for v in 9.0.16 9.1.2 9.1.3 9.1.5 9.1.6 9.1.11 9.1.12 9.1.16 9.1.18 9.1.26; do
+    apt-get download libpve-storage-perl=$v >/dev/null 2>&1
+    rm -rf t; mkdir t
+    case $v in 9.1.16|9.1.18|9.1.26) for d in libpve-common-perl_*.deb pve-cluster_*.deb libpve-cluster-perl_*.deb; do dpkg-deb -x $d t; done;; esac
+    dpkg-deb -x libpve-storage-perl_${v}_all.deb t
+    OUT=$(cd /root/jt-pve-storage-netapp && PERL5LIB=$W/t/usr/share/perl5 perl -Ilib -MPVE::Storage \
+          -e 'printf "APIVER=%d api=%d", PVE::Storage::APIVER(), PVE::Storage::Custom::NetAppONTAPPlugin->api()' 2>&1)
+    echo "$v $(echo "$OUT" | grep -o 'APIVER=[0-9]* api=[0-9]*') warnings=$(echo "$OUT" | grep -c 'NetAppONTAPPlugin.*older storage API')"
+done
+cd /; rm -rf $W
+# Expected, every row api == APIVER and warnings=0:
+#   9.0.16 / 9.1.2             -> 13      9.1.12 / 9.1.16 -> 16
+#   9.1.3  / 9.1.5             -> 14      9.1.18 / 9.1.26 -> 17   (Proxmox VE 9.3)
+#   9.1.6  / 9.1.11            -> 15
+```
+
+`tests/audit_fixes.t` section 1 asserts the same with a stubbed APIVER, including
+18 -> 17 (capped at what the plugin implements).
+
+### 39.2 Unit tests (no ONTAP needed)
+
+```bash
+prove tests/pve93_compat.t                  # Expected: Tests=58, all successful
+                                            #  (6 skipped on 9.0-9.2: no plugin metadata API)
+perl -T -Ilib tests/pve93_compat.t | tail -1   # Expected: 1..58, no "not ok" (taint mode)
+```
+
+Covers: an exact 1 MiB + 1 byte stream is written in full; a stream one byte short,
+cut off early, or empty after the header is refused with `stream ended after X of Y
+bytes`; a longer stream is refused; a dd without a byte count fails closed;
+`_check_san_target` is silent when `target` matches, advises once per 24h when it is
+missing (only where the SAN view exists) or wrong, and is silent when ONTAP reported no
+target name; static guards for `options()`/`properties()`, `volume_import`, and that the
+check never queries ONTAP, never writes the configuration and runs only on the iSCSI
+branch of `activate_storage`; the dialog metadata (display name, a title on every own
+property, the advanced/hidden lists naming only `options()` keys, required options never
+hidden, `shared` hidden) and, on 9.3, the same values as built by the real
+`PVE::API2::Plugins::Storage::Plugin`.
+
+**Negative control** against 0.2.32:
+
+```bash
+D=$(mktemp -d); git -C github archive 0.2.32-1 lib | tar -x -C $D
+mkdir $D/tests && cp tests/pve93_compat.t $D/tests/
+(cd $D && perl tests/pve93_compat.t 2>/dev/null | grep -c '^not ok')
+# Expected: 36 on 9.3, 32 on 9.2 (the 4 checks against the 9.3 metadata API are
+#  skipped there)
+rm -rf $D
+```
+
+Run the whole unit suite against the unpacked 9.3 libraries as well
+(`PERL5LIB=<tree>/usr/share/perl5 perl tests/<file>.t`); every file must pass
+unchanged.
+
+### 39.3 The SAN view refuses this plugin's LUNs only with `target` (no ONTAP write)
+
+Read-only: `scan_luns` and `assert_lun_unreferenced` from the 9.3 tree, with `target`
+set only in memory. Needs one NETAPP LUN visible on the node.
+
+```bash
+T=<9.3 tree>/usr/share/perl5         # from 39.1
+IQN=$(iscsiadm -m session | awk '/netapp/ {print $4; exit}')
+cd /root/jt-pve-storage-netapp && PERL5LIB=$T perl -Ilib -e '
+use PVE::Storage; use PVE::Storage::SAN;
+{ no warnings "redefine"; *PVE::Storage::LVMPlugin::lun_volume_groups = sub { [] }; }   # see below
+my $iqn = shift; my $cfg = PVE::Storage::config();
+my ($lun) = grep { ($_->{vendor}//"") =~ /NETAPP/ } @{ PVE::Storage::SAN::scan_luns($cfg) } or die "no NETAPP LUN\n";
+my $try = sub { eval { PVE::Storage::SAN::assert_lun_unreferenced($cfg, $lun) }; $@ ? "REFUSED - $@" : "allowed\n" };
+print "without target: ", $try->();
+$_->{type} eq "netappontap" and $_->{target} = $iqn for values %{$cfg->{ids}};
+print "with target:    ", $try->();
+$_->{type} eq "netappontap" and $_->{target} = "iqn.wrong" for values %{$cfg->{ids}};
+print "wrong target:   ", $try->();' "$IQN" 2>&1 | grep -v 'older storage API'
+# Expected:
+#   without target: allowed
+#   with target:    REFUSED - cannot use '/dev/mapper/<wwid>' - storage '<id>' serves images from this target
+#   wrong target:   allowed
+```
+
+The VG probe (`lun_volume_groups`) is replaced because it runs `pvs` on the device, and
+on a NETAPP map with no working path (a residual device after an ONTAP outage, as on
+the lab node in 0.2.33) `pvs` blocks until multipath stops queueing. The probe runs
+before the target check and is not what this test is about.
+
+### 39.4 `target` is accepted by the add/update API on 9.2 and 9.3
+
+```bash
+cd /root/jt-pve-storage-netapp; for L in "" "<9.3 tree>/usr/share/perl5"; do
+PERL5LIB=$L perl -Ilib -e '
+use PVE::Storage; use PVE::API2::Storage::Config; use PVE::JSONSchema;
+my $m = PVE::API2::Storage::Config->map_method_by_name("update");
+for my $k (qw(target bogus)) {
+  my $p = { storage => "netapp1", $k => "iqn.x" }; $p->{type} = $m->{resolve_type}->($p) if $m->{resolve_type};
+  eval { PVE::JSONSchema::validate($p, $m->{parameters}) }; print "$k: ", ($@ ? "rejected" : "accepted"), "\n" }' 2>&1 | grep -v 'older storage API'
+done
+# Expected for both: target: accepted / bogus: rejected
+```
+
+Then live, with the new package installed: `pvesm set netapp1 --target <IQN>` must
+succeed, `grep -A12 '^netappontap: netapp1' /etc/pve/storage.cfg` must show it, and
+`pvesm set netapp1 --delete target` must remove it again.
+
+### 39.5 Truncated stream against real ONTAP
+
+```bash
+perl tests/sim_export_import.pl
+# Expected: 12 passed, 0 failed. New in 0.2.33:
+#   ok   - TRUNCATED stream is REFUSED
+#   ok   -   half-written volume removed on ONTAP
+#   ok   -   no new NETAPP multipath map left on the host (0)
+#   ok   -   no new NETAPP sd path left in /sys/block ()
+```
+
+The header announces 4 MiB and the sender stops after 1 MiB. The failed import goes
+through `free_image()`, so the v0.2.14 host-side residual assertions apply.
+
+### 39.6 Advice in the log, end to end (real ONTAP, `pvestatd`)
+
+```bash
+S=netapp1; R=/var/run/pve-storage-netapp
+pvesm set $S --delete target 2>/dev/null; rm -f "${R:?}"/"${S:?}"-san-target
+systemctl restart pvestatd; sleep 30
+journalctl -t pve-storage-netapp --since "-1min" | grep -c "'target'"
+# Expected on Proxmox VE 9.0-9.2: 0 (no SAN view, nothing to advise)
+# Expected on Proxmox VE 9.3:     1, ending "Fix: pvesm set netapp1 --target iqn...."
+pvesm set $S --target iqn.wrong; rm -f "${R:?}"/"${S:?}"-san-target; sleep 30
+journalctl -t pve-storage-netapp --since "-1min" | grep "'target' is 'iqn.wrong'"
+# Expected: one line naming the SVM's real target and the fix command
+pvesm set $S --target "$(iscsiadm -m session | awk '/netapp/ {print $4; exit}')"
+```
+
+### 39.7 Static guards
+
+```bash
+S=lib/PVE/Storage/Custom/NetAppONTAPPlugin.pm
+grep -cF 'use constant APIVERSION_MAX => 17;' $S   # Expected: 1
+awk '/^sub (volume_import|_import_raw_stream) \{/,/^\}/' $S | grep -cF 'status=none'
+                                                  # Expected: 0  (1 on 0.2.32; volume_export
+                                                  #  keeps its status=none legitimately)
+grep -cF '_import_raw_stream($fh, $file, $stream_size)' $S   # Expected: 1
+grep -cF '_check_san_target($storeid, $scfg, $portals->[0]{target})' $S   # Expected: 1
+grep -cF "meta => { 'display-name' => 'NetApp ONTAP' }" $S   # Expected: 1 (0 on 0.2.32)
+```
+
+### 39.8 The 9.3 Web UI dialog
+
+On a 9.3 node with 0.2.33 installed (`systemctl restart pvedaemon pveproxy` after
+`dpkg -i`). The metadata, as the dialog reads it:
+
+```bash
+pvesh get /plugins/storage/plugin/netappontap --output-format json | perl -MJSON::PP -0e '
+my $m = decode_json(<STDIN>); my $s = $m->{schema};
+print "display-name: $m->{q(display-name)}\n";
+print "advanced: ", join(" ", sort grep { $s->{$_}{q(x-advanced)} } keys %$s), "\n";
+print "hidden: ",   join(" ", sort grep { $s->{$_}{q(x-hidden)} } keys %$s), "\n";
+print "untitled: ", join(" ", sort grep { !defined $s->{$_}{title} } keys %$s), "\n"'
+# Expected:
+#   display-name: NetApp ONTAP
+#   advanced: ontap-activate-deadline ontap-cluster-name ontap-delete-deadline
+#             ontap-device-timeout ontap-inuse-io-check ontap-portal-probe-timeout
+#             ontap-purge-recovery-queue ontap-status-timeout target
+#   hidden: shared
+#   untitled:            (empty)
+```
+
+Then in the browser (Datacenter > Storage):
+
+| Check | Expected |
+|---|---|
+| Add > Custom Plugins | lists **NetApp ONTAP**; the storage list shows the same name in its Type column |
+| Add dialog | labels as in the `title`s; management address, SVM, aggregate, username, password, protocol, thin provisioning, igroup mode and SSL verification in the main section; no Shared checkbox |
+| Advanced checkbox | shows the nine options listed above |
+| Edit an existing storage | management address, SVM, aggregate and username read-only; password field empty |
+| Edit, change `ontap-thin`, leave password empty, OK | `sha256sum /etc/pve/priv/storage/<storeid>.pw` unchanged; storage stays active |
+
+On a 9.2 node nothing changes: the type is still absent from the Add menu.
+
+---
+
 ## Cleanup
 
 ```bash
@@ -3296,6 +3516,24 @@ pvesm list $STORAGE
 ## Release Test Results
 
 Each release must pass all tests above before publishing. Results are recorded below.
+
+### v0.2.33-1 Proxmox VE 9.3 (2026-12-23)
+
+**Status: released with the functional suite NOT run.** The lab ONTAP has been unreachable from every node since about 2026-11-09 (`No route to host` to the management and both iSCSI addresses; ARP incomplete). Released at the maintainer's decision because production clusters already on Proxmox VE 9.3 log "implementing an older storage API" in every task and have no way to protect NETAPP LUNs from the 9.3 SAN view and volume-group creation. Environment: pc-pve1 on Proxmox VE 9.3.1 (pve-manager 9.3.1, libpve-storage-perl 9.1.26, APIVER 17); pc-pve2 on Proxmox VE 9.2 (libpve-storage-perl 9.1.6, APIVER 15).
+
+| Suite | Result |
+|-------|--------|
+| `make test` | 6/6 PASS |
+| `tests/audit_fixes.t` | 266/266 PASS |
+| `tests/health_checks.t` | 49/49 PASS |
+| `tests/pve93_compat.t` (new) | 58/58 PASS on 9.3.1, also under `perl -T`; 52 + 6 skipped on 9.2; **36 fail against 0.2.32 on 9.3, 32 on 9.2** (negative control) |
+| `tests/status_timeout.t` · `stale_sd_reaper.t` · `activate_budget.t` | 20/20 · 20/20 · 8/8 PASS |
+| `tests/sim_functional.pl` · `sim_snapshot_safety.pl` · `cleanup_load.pl` · `sim_export_import.pl` (real ONTAP) | **NOT RUN** (ONTAP unreachable) |
+| **Units / Functional** | **421/421 · not run (expected 65)** |
+
+Section 39 run as written: 39.1 (`api()` equals APIVER with no warning on every libpve-storage-perl from 9.0.16 to 9.1.26), 39.2, 39.3 (the 9.3 SAN view refuses a NETAPP LUN only once `target` is set), 39.4 (`target` accepted by the add/update API on 9.2 and 9.3), 39.7 (static guards) and the metadata command of 39.8 (`pvesh get /plugins/storage/plugin/netappontap` returns the display name, 9 advanced options, hidden `shared`, no untitled property).
+
+**Not run:** 39.5 (truncated import against real ONTAP with host-side assertions), 39.6 (daily `target` advice under `pvestatd`), the browser rows of 39.8 (need the package installed), and the four functional scripts. Run them on the first ONTAP available and record the result here.
 
 ### v0.2.32-1 Status-path health checks (2026-11-02)
 

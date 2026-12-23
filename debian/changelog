@@ -1,3 +1,28 @@
+jt-pve-storage-netapp (0.2.33-1) stable; urgency=medium
+
+  * Proxmox VE 9.3 follow-up (pve-manager 9.3.1, libpve-storage-perl 9.1.26,
+    storage APIVER 17 / APIAGE 8). Reported first by jt-pve-storage-dellemc.
+  * api(): APIVERSION_MAX 15 -> 17. Versions 16 (format helpers, called only
+    by base alloc_image/rename_volume, both overridden) and 17 (vm-vol /
+    vm-state / ct-vol vtypes; 'images' stays valid) need no code. Stops the
+    "implementing an older storage API" warning on 9.3 and on 9.2 nodes with
+    libpve-storage-perl 9.1.12-9.1.16. Comment fix: APIVER 14 is
+    get_identity(), 15 is volume_resize's $snapname (they were swapped).
+  * volume_import: refuse a raw+size stream that delivers fewer or more bytes
+    than its header announces (dd treats any end of input as success, so a
+    cut-off stream was accepted as a complete disk). Fails closed when dd's
+    byte count cannot be read; the half-written volume is freed.
+  * New option 'target' (the in-tree iSCSI property, used not declared): set
+    to the SVM's iSCSI target IQN, it makes the Proxmox VE 9.3 SAN view refuse
+    to wipe or reuse this plugin's LUNs. activate_storage compares it with the
+    target name ONTAP already returned (no extra REST call) and logs a wrong
+    or missing value once a day with the exact pvesm command. Never writes the
+    configuration. FC has no equivalent; documented.
+  * Docs: CONFIGURATION 'target', TROUBLESHOOTING Proxmox VE 9.3 SAN view and
+    cluster multipath drop-ins, TESTING Section 39.
+
+ -- Jason Cheng <jason@jason.tools>  Wed, 23 Dec 2026 12:00:00 +0800
+
 jt-pve-storage-netapp (0.2.32-1) stable; urgency=medium
 
   * Status-path health checks: two defects found on a customer FAS after an

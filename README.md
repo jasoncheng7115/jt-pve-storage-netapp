@@ -107,9 +107,9 @@ You do **not** need to manually clean stale devices after upgrading to v0.2.2. T
 
 ## Web UI Support
 
-> **Note:** This is a custom/third-party storage plugin. Due to Proxmox VE's architecture, custom plugins are NOT listed in the Web UI "Add Storage" dropdown menu. Storage must be added via CLI (`pvesm add`).
+> **Note:** On Proxmox VE 9.3 and later the storage can be added in the Web UI (Datacenter > Storage > Add > Custom Plugins > NetApp ONTAP). On 9.0 to 9.2, custom plugins are NOT listed in the "Add Storage" menu, so the storage must be added via CLI (`pvesm add`).
 
-**After adding via CLI, the storage will:**
+**Once added, the storage will:**
 - Appear in the Web UI storage list (Datacenter -> Storage)
 - Be available for VM disk creation in the Web UI
 - Show capacity and status in the Web UI
@@ -119,10 +119,11 @@ You do **not** need to manually clean stale devices after upgrading to v0.2.2. T
 
 ### Proxmox VE
 
-- **Proxmox VE 9.0 or later** (Storage API version 9-15; the plugin negotiates the API version against the running Proxmox VE, so 9.0, 9.1 and 9.2 are all supported)
+- **Proxmox VE 9.0 or later** (Storage API version 9-17; the plugin negotiates the API version against the running Proxmox VE, so 9.0 through 9.3 are all supported)
 - Tested on: Proxmox VE 9.2.0 (pve-manager 9.2.5, libpve-storage-perl 9.1.6, Storage APIVER 15)
+- Load-tested against Proxmox VE 9.3 (pve-manager 9.3.1, libpve-storage-perl 9.1.26, Storage APIVER 17). On 9.3, set `target` on iSCSI storages so the new SAN view does not offer this plugin's LUNs for wiping (see [Configuration](docs/CONFIGURATION.md#target))
 
-Proxmox VE raised the storage API version twice within the 9.1 point releases, so
+Proxmox VE raised the storage API version several times within point releases, so
 what the plugin must report depends on `libpve-storage-perl`, not on the Proxmox VE
 release number. The plugin negotiates this at load time and reports the matching
 version, so no "implementing an older storage API" warning is emitted on any of them:
@@ -131,7 +132,9 @@ version, so no "implementing an older storage API" warning is emitted on any of 
 |---------------------|----------------|----------------|--------|
 | 9.0.16 - 9.1.2 | 13 | 13 | Supported |
 | 9.1.3 - 9.1.5 | 14 | 14 | Supported |
-| 9.1.6 and later | 15 | 15 | Supported |
+| 9.1.6 - 9.1.11 | 15 | 15 | Supported |
+| 9.1.12 - 9.1.16 | 16 | 16 | Supported |
+| 9.1.18 and later (Proxmox VE 9.3) | 17 | 17 | Supported |
 
 Check yours with `dpkg -l libpve-storage-perl`.
 
@@ -187,7 +190,7 @@ systemctl enable --now multipathd
 
 # Step 4: Install the plugin package
 # (Automatically configures multipath and restarts PVE services)
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 ```
 
 > **Note:** The plugin automatically:
@@ -232,7 +235,7 @@ apt install -y open-iscsi multipath-tools sg3-utils psmisc \
 systemctl enable --now iscsid multipathd
 
 # Install plugin (auto-configures multipath and restarts PVE services)
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 ```
 
 **Installation Order for Clusters:**
@@ -285,7 +288,7 @@ done
 
 ```bash
 # Update plugin package
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 ```
 
 The postinst will automatically:
@@ -789,9 +792,9 @@ Full test plan and release test results: [docs/TESTING.md](docs/TESTING.md)
    - Plugin includes retry logic (5 attempts, 2 second delays) to handle this
 
 4. **Web UI Limitation**
-   - Custom plugins cannot be added via Web UI "Add Storage" dropdown
-   - Must use CLI (`pvesm add`) to add storage
-   - After adding, storage appears in Web UI normally
+   - Proxmox VE 9.0 to 9.2: custom plugins cannot be added via the Web UI "Add Storage" menu
+   - Use CLI (`pvesm add`) there; after adding, the storage appears in the Web UI normally
+   - Proxmox VE 9.3 and later list the plugin under Add > Custom Plugins
 
 ## PVE Version Upgrade Compatibility
 
@@ -996,7 +999,7 @@ storage: No such storage
 **Solution:**
 ```bash
 # Install on the affected node
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 apt install -f
 systemctl restart pvedaemon pveproxy
 ```

@@ -361,6 +361,32 @@ network interface show -vserver <svm> -service-policy *management*
   ```
 - To inspect the queue: `volume recovery-queue show` on the ONTAP CLI.
 
+### target
+
+**Type:** string (the SVM's iSCSI target IQN)
+**Default:** not set
+**Since:** 0.2.33. Only meaningful for `ontap-protocol iscsi`.
+**Description:** Tells Proxmox VE 9.3's SAN view (**Node > SAN**) that the LUNs behind this target belong to this storage. That view can wipe a LUN or create a volume group on it, and it decides whether a LUN is in use by checking LVM volume groups, the `target` of each storage, NVMe-oF subsystems and LVM base volumes. Otherwise it only checks whether a process on **that node** holds the LUN open for writing. There is no way for a third-party plugin to claim its LUNs. The same check is the only guard on every operation that creates a volume group on a SAN LUN: adding an LVM storage with a base LUN (**Datacenter > Storage > Add > Add Shared LVM**, or `pvesm add lvm --base`), **Node > Disks > LVM** and **LVM-Thin > Create**, and Ceph OSD creation. Pointed at the SVM's target, the Add Shared LVM list contains every VM disk of this storage. With `target` set they are refused: `cannot use '<device>' - storage '<storeid>' serves images from this target` (adding an LVM storage stops earlier with `storage '<storeid>' serves disk images from this target`). Without `target`, they offer:
+
+- the disk of every stopped guest on this storage, and
+- the disk of a **running** guest on every node other than the one it runs on, because in `per-node` igroup mode every LUN is mapped to every node.
+
+With `target` set, the view refuses to wipe these LUNs or put a volume group on them, and shows this storage as their owner.
+
+```bash
+# The IQN to use is the SVM's iSCSI target name:
+iscsiadm -m session            # on a node, or on ONTAP: vserver iscsi show -vserver <svm>
+pvesm set <storeid> --target iqn.1992-08.com.netapp:sn.<serial>:vs.<n>
+```
+
+> **Set `target` only after every node in the cluster runs 0.2.33 or later.** `storage.cfg` is cluster-wide, and a plugin older than 0.2.33 does not know the property. A node still running one keeps the storage working, but prints `unable to parse value of 'target': unexpected property 'target'` every time it reads the configuration, including in the output of `pvesm` and `qm`. **If that node writes `storage.cfg` (a `pvesm set` or a GUI edit of any storage), it drops `target` without a word, and the protection is gone on every node at once.** The daily check described below reports the missing value again on the upgraded nodes.
+
+**Notes:**
+- `target` is the property of Proxmox VE's own iSCSI storage type. This plugin uses it under the same name because the SAN view reads exactly that name. No other part of Proxmox VE reads it for a storage of this type.
+- It does not affect how the plugin logs in or maps LUNs, which always uses the target name reported by ONTAP.
+- Once a day per node, the plugin compares it with the SVM's target name. A wrong value, or a missing value on a Proxmox VE that has the SAN view, is logged (syslog tag `pve-storage-netapp`) together with the exact `pvesm set` command. On Proxmox VE 9.0 to 9.2 a missing value is not reported, since those versions have no SAN view.
+- **FC:** an FC LUN has no target IQN, and the SAN view cannot be told about FC LUNs at all. Do not wipe NETAPP LUNs from the SAN view on an FC storage. See the Troubleshooting guide.
+
 ### Credential handling
 
 **Since 0.2.28** the ONTAP API password is stored in `/etc/pve/priv/storage/<storeid>.pw` (mode `0600`, owner `root`), separate from the rest of the storage definition. This is the same location and mechanism Proxmox VE's own PBS and CIFS plugins use.

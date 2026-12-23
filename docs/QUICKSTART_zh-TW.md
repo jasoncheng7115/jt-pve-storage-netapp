@@ -29,17 +29,10 @@
 - `ontap-username` (而非 `username`)
 - 等等
 
-### Web UI 限制
-**注意**：由於 Proxmox VE 架構的關係，自訂儲存外掛**不會**出現在 Web UI 的「Add Storage」下拉選單中。這是 PVE 外掛系統的已知限制，因為 Web UI 的 JavaScript 將儲存類型硬編碼於程式碼內。
+### Web UI
+**Proxmox VE 9.3 以上**：可以在 Web UI 新增和編輯這個儲存。在「資料中心 > 儲存 > 新增」的 **Custom Plugins** 分類下會列出 **NetApp ONTAP**（需 0.2.33 以上；較舊的外掛版本只會顯示類型名稱 `netappontap`，欄位也沒有標籤）。管理位址、SVM、aggregate 和使用者名稱只能在建立時設定，和 `pvesm` 一樣。各項逾時、時限、安全開關、`ontap-cluster-name` 和 `target` 放在**進階**區。編輯時密碼欄位是空的，留空表示不變更。`target` 的規則和命令列相同：請等所有節點都升到 0.2.33 以上再設定（見設定參考）。
 
-**可正常運作的項目**：
-- CLI 指令 (`pvesm add`、`pvesm status` 等) — **完整支援**
-- Web UI 儲存清單 — 透過 CLI 新增後可顯示既有儲存
-- Web UI 虛擬機磁碟選擇 — 對使用此儲存的 VM 可正常運作
-- Web UI 狀態顯示 — 顯示容量與狀態
-
-**無法運作的項目**：
-- Web UI 的「Add Storage」下拉選單 — 外掛不會列出 (必須使用 CLI)
+**Proxmox VE 9.0 到 9.2**：自訂儲存外掛**不會**出現在「新增儲存」選單中，因為這些版本的 Web UI 只認得內建的儲存類型。請用 `pvesm add` 新增，之後儲存清單、VM 磁碟選擇和狀態顯示都會照常顯示。
 
 ---
 

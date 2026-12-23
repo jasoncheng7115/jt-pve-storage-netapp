@@ -107,9 +107,9 @@ Plugin 安裝時會偵測這些設定並顯示醒目警告。詳見 [docs/CONFIG
 
 ## Web UI 支援
 
-> **注意**：這是一個自訂/第三方儲存外掛程式。由於 Proxmox VE 的架構限制，自訂外掛程式不會顯示在 Web UI 的「新增儲存」下拉選單中。必須透過 CLI (`pvesm add`) 新增儲存。
+> **注意**：Proxmox VE 9.3 以上可以在 Web UI 新增這個儲存（資料中心 > 儲存 > 新增 > Custom Plugins > NetApp ONTAP）。9.0 到 9.2 的「新增儲存」選單不會列出自訂外掛，必須透過 CLI (`pvesm add`) 新增。
 
-**透過 CLI 新增後，儲存將**：
+**新增之後，儲存將**：
 - 出現在 Web UI 儲存清單中（資料中心 -> 儲存）
 - 可在 Web UI 中建立 VM 磁碟
 - 在 Web UI 中顯示容量和狀態
@@ -119,10 +119,11 @@ Plugin 安裝時會偵測這些設定並顯示醒目警告。詳見 [docs/CONFIG
 
 ### Proxmox VE
 
-- **Proxmox VE 9.0 或更新版本**（Storage API 版本 9～15；plugin 會針對執行中的 Proxmox VE 協商 API 版本，因此 9.0、9.1、9.2 皆支援）
+- **Proxmox VE 9.0 或更新版本**（Storage API 版本 9～17；plugin 會針對執行中的 Proxmox VE 協商 API 版本，因此 9.0 到 9.3 皆支援）
 - 已測試版本：Proxmox VE 9.2.0（pve-manager 9.2.5、libpve-storage-perl 9.1.6、Storage APIVER 15）
+- 已在 Proxmox VE 9.3（pve-manager 9.3.1、libpve-storage-perl 9.1.26、Storage APIVER 17）上做過載入測試。9.3 上的 iSCSI 儲存請設定 `target`，以免新的 SAN 檢視讓本外掛的 LUN 可以被抹除（見[設定參考](docs/CONFIGURATION_zh-TW.md#target)）
 
-Proxmox VE 在 9.1 的小版本之中兩度調高 storage API 版本，因此 plugin 該回報哪個版本
+Proxmox VE 多次在小版本之中調高 storage API 版本，因此 plugin 該回報哪個版本
 取決於 `libpve-storage-perl`，而不是 Proxmox VE 的版號。plugin 會在載入時自行協商並
 回報相符的版本，因此在下列任一組合都不會出現「implementing an older storage API」警告：
 
@@ -130,7 +131,9 @@ Proxmox VE 在 9.1 的小版本之中兩度調高 storage API 版本，因此 pl
 |---------------------|----------------|-------------|------|
 | 9.0.16 - 9.1.2 | 13 | 13 | 支援 |
 | 9.1.3 - 9.1.5 | 14 | 14 | 支援 |
-| 9.1.6 以上 | 15 | 15 | 支援 |
+| 9.1.6 - 9.1.11 | 15 | 15 | 支援 |
+| 9.1.12 - 9.1.16 | 16 | 16 | 支援 |
+| 9.1.18 以上（Proxmox VE 9.3） | 17 | 17 | 支援 |
 
 可用 `dpkg -l libpve-storage-perl` 確認目前版本。
 
@@ -186,7 +189,7 @@ systemctl enable --now multipathd
 
 # 步驟 4：安裝外掛程式套件
 # （自動配置 multipath 並重新啟動 PVE 服務）
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 ```
 
 > **注意**：外掛程式會自動：
@@ -231,7 +234,7 @@ apt install -y open-iscsi multipath-tools sg3-utils psmisc \
 systemctl enable --now iscsid multipathd
 
 # 安裝外掛程式（自動配置 multipath 並重新啟動 PVE 服務）
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 ```
 
 **叢集安裝順序**：
@@ -284,7 +287,7 @@ done
 
 ```bash
 # 升級 plugin 套件
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 ```
 
 postinst 會自動：
@@ -788,9 +791,9 @@ PVE::Storage::Plugin (Proxmox VE 基礎類別)
    - 外掛程式包含重試邏輯（5 次嘗試，2 秒間隔）來處理此情況
 
 4. **Web UI 限制**
-   - 自訂外掛程式無法透過 Web UI「新增儲存」下拉選單新增
-   - 必須使用 CLI (`pvesm add`) 新增儲存
-   - 新增後，儲存會正常顯示在 Web UI 中
+   - Proxmox VE 9.0 到 9.2：自訂外掛程式無法透過 Web UI「新增儲存」選單新增
+   - 這些版本請使用 CLI (`pvesm add`) 新增；新增後，儲存會正常顯示在 Web UI 中
+   - Proxmox VE 9.3 以上會在「新增 > Custom Plugins」列出本外掛
 
 ## PVE 版本升級相容性
 
@@ -985,7 +988,7 @@ storage: No such storage
 **解決方案**：
 ```bash
 # 在受影響的節點上安裝
-dpkg -i jt-pve-storage-netapp_0.2.32-1_all.deb
+dpkg -i jt-pve-storage-netapp_0.2.33-1_all.deb
 apt install -f
 systemctl restart pvedaemon pveproxy
 ```

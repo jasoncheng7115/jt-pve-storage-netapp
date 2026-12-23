@@ -2,6 +2,40 @@
 
 NetApp ONTAP Storage Plugin for Proxmox VE 的所有重要變更都記錄在此。
 
+## [0.2.33] - 2026-12-23
+
+Proxmox VE 9.3 的後續處理。比對依據是官方 storage `ApiChangeLog`，並把外掛載入到解開的 9.3 套件上實測（pve-manager 9.3.1、libpve-storage-perl 9.1.26）。最早由姊妹專案 **jt-pve-storage-dellemc** 回報。
+
+### Proxmox VE 9.3 和已更新的 9.2 節點出現「implementing an older storage API」
+
+Proxmox VE 9.3 把 storage API 升到第 17 版，而外掛最多只宣告到 15。所以每次載入 `PVE::Storage`，也就是每次 `pvedaemon`、`pvestatd`、`pveproxy` 啟動，以及每一個 `pvesm`、`qm` 指令，都會印出這個警告，而且出現在指令本身的輸出前面。已更新到 libpve-storage-perl 9.1.12-9.1.16（第 16 版）的 9.2 節點也會。第 16、17 版對本外掛不需要任何修改：新的 format 輔助方法只有外掛已覆寫的 base 實作會呼叫，`parse_volname` 回傳 `images` 也仍然有效。外掛現在最高宣告到 17，在較舊的節點上照樣往下協商（已對 9.0.16 到 9.1.26 驗證）。
+
+### `volume_import` 會接受提早結束的串流
+
+匯入時用 `dd` 寫入串流，卻從不檢查實際收到多少位元組。`dd` 只要輸入結束就當作成功，所以 raw+size 串流如果在標頭宣告的位元組數之前就被截斷（例如遠端遷移的通道中斷、送出端被終止），仍會被接受，在有效的 volume ID 下留下寫到一半的磁碟。現在收到的位元組數比宣告的**少或多**、或讀不到位元組數，都會拒絕匯入，並在 ONTAP 和主機兩端移除寫到一半的 volume。Proxmox VE 9.3 在自己的匯入路徑加了同樣的檢查；外掛自己的檢查也涵蓋 9.0 到 9.2。
+
+### Proxmox VE 9.3 的 SAN 檢視可以抹除本外掛的 LUN
+
+9.3 新增**節點 > SAN**，可以抹除 LUN，也可以在 LUN 上建立 volume group。它只有在認得擁有者（LVM、iSCSI 儲存的 `target`、NVMe-oF、LVM base volume），或**那個節點**上有程序開著這顆 LUN 時，才認定它使用中。第三方外掛沒有任何方式宣告自己的 LUN。因為每顆 LUN 都映射到所有節點，執行中 guest 的磁碟在其他節點上看起來都是未使用，停機中 guest 的磁碟也一樣。所有在 SAN LUN 上建立 volume group 的操作也只靠同一個檢查：以 base LUN 新增 LVM 儲存（Add Shared LVM、`pvesm add lvm --base`）、節點 > 磁碟 > LVM 和 LVM-Thin，以及建立 Ceph OSD。Add Shared LVM 指向 SVM 的 target 時，本儲存的每一顆 VM 磁碟都會列為候選。
+
+外掛現在接受 `target`，也就是 SAN 檢視會讀的內建 iSCSI 屬性。把它設為 SVM 的 iSCSI target IQN，SAN 檢視就會拒絕抹除這些 LUN：
+
+```bash
+pvesm set <storeid> --target <SVM 的 target IQN>
+```
+
+外掛每天在每個節點上和 ONTAP 回報的 target 名稱比對一次。值設錯，或在有 SAN 檢視的 Proxmox VE 上沒有設定時，會寫入日誌並附上完整指令。不增加任何 ONTAP 查詢，也從不自行寫入設定。**請等所有節點都升到 0.2.33 再設定 `target`**：舊版外掛每次讀取設定都會印出 `unexpected property 'target'`，而且只要那個節點寫入 `storage.cfg`，就會把這個屬性拿掉。**FC 沒有對應的做法**：SAN 檢視無法得知哪些 FC LUN 屬於本外掛，FC 儲存請勿在那裡抹除 NETAPP LUN。詳見設定參考和疑難排解文件；後者也說明了 9.3 新增的叢集層級 multipath 管理。
+
+### 在 Proxmox VE 9.3 的 Web UI 新增和編輯儲存
+
+Proxmox VE 9.3 會依外掛提供的中繼資料產生第三方儲存的新增／編輯對話框。外掛沒有提供時，「資料中心 > 儲存 > 新增 > Custom Plugins」下只會列出 `netappontap`，每個欄位都直接用原始鍵名當標籤，逾時設定也和連線設定混在一起。外掛現在提供顯示名稱（**NetApp ONTAP**）、每個選項的標籤，並把各項逾時、時限、安全開關、`ontap-cluster-name` 和 `target` 放進**進階**區。`shared` 會隱藏，因為這個儲存類型一律是共用的。Proxmox VE 9.0 到 9.2 不會讀這些中繼資料，所以沒有任何改變；也不會寫入 `storage.cfg`，混合版本的叢集同樣不受影響。
+
+### 其他
+
+- 程式註解和專案筆記把 storage API 第 14 版和第 15 版寫反了。依 `ApiChangeLog`，14 新增 `get_identity()`，15 新增 `volume_resize()` 的 `$snapname`。兩者都已實作，所以只是文件修正。下方 0.2.23 的條目也有同樣的錯誤。
+
+**測試**：`make test` 6/6；單元測試在 Proxmox VE 9.2 和已升級到 9.3.1 的節點上都是 **421/421**（新增 `tests/pve93_compat.t` 58 項，`perl -T` 下也通過，包含依 9.3 API 實際產生的對話框中繼資料；對 0.2.32 會失敗 36 項）；libpve-storage-perl 從 9.0.16 到 9.1.26 共十個版本，`api()` 都等於 APIVER 且沒有警告；9.3 的 SAN 檢視只有在設定 `target` 之後才會拒絕抹除 NETAPP LUN。**未執行**：對真 ONTAP 的功能測試（65 項，包含新增的截斷匯入案例），因為 lab ONTAP 從 2026-11-09 起就連不上。已經升到 9.3 的正式叢集需要 API 和 `target` 這兩項修正，所以在沒有功能測試的情況下發布；匯入檢查由單元測試透過真實管線涵蓋。詳見測試文件的發布測試結果。
+
 ## [0.2.32] - 2026-11-02
 
 `status()` 內執行的健康檢查有兩個缺陷，是一位客戶的 FAS 更新 ONTAP 韌體後發現的。資料路徑完全沒有變更。

@@ -360,6 +360,32 @@ network interface show -vserver <svm> -service-policy *management*
   ```
 - 檢視該 queue：在 ONTAP CLI 執行 `volume recovery-queue show`。
 
+### target
+
+**類型**：字串（SVM 的 iSCSI target IQN）
+**預設值**：未設定
+**版本**：0.2.33 起。只在 `ontap-protocol iscsi` 時有意義。
+**說明**：讓 Proxmox VE 9.3 的 SAN 檢視（**節點 > SAN**）知道這個 target 後面的 LUN 屬於這個儲存。這個檢視可以抹除 LUN，也可以在 LUN 上建立 volume group。它判斷 LUN 是否使用中時，會檢查 LVM volume group、各儲存的 `target`、NVMe-oF subsystem 和 LVM base volume；除此之外，只看**那個節點**上有沒有程序以寫入模式開著這顆 LUN。第三方外掛沒有任何方式宣告自己的 LUN。所有在 SAN LUN 上建立 volume group 的操作也只靠同一個檢查：以 base LUN 新增 LVM 儲存（**資料中心 > 儲存 > 新增 > Add Shared LVM**，或 `pvesm add lvm --base`）、**節點 > 磁碟 > LVM** 和 **LVM-Thin > 建立**，以及建立 Ceph OSD。如果 Add Shared LVM 指向 SVM 的 target，清單裡就是本儲存的每一顆 VM 磁碟。設定 `target` 之後，這些操作都會被拒絕，訊息是 `cannot use '<device>' - storage '<storeid>' serves images from this target`（新增 LVM 儲存會更早停下，訊息是 `storage '<storeid>' serves disk images from this target`）。不設定 `target` 時，以下 LUN 都可以被抹除或拿去建立 volume group：
+
+- 這個儲存上所有停機中 guest 的磁碟；
+- **執行中** guest 的磁碟，在它沒有執行的每一個節點上都可以抹除，因為 `per-node` igroup 模式會把每顆 LUN 映射到所有節點。
+
+設定 `target` 之後，SAN 檢視會拒絕抹除這些 LUN、拒絕在上面建立 volume group，並顯示這個儲存是它們的擁有者。
+
+```bash
+# 要填的 IQN 是 SVM 的 iSCSI target 名稱：
+iscsiadm -m session            # 在節點上查；或在 ONTAP 上：vserver iscsi show -vserver <svm>
+pvesm set <storeid> --target iqn.1992-08.com.netapp:sn.<serial>:vs.<n>
+```
+
+> **請等叢集所有節點都升到 0.2.33 以上再設定 `target`**。`storage.cfg` 是全叢集共用的，0.2.33 之前的外掛不認得這個屬性。還在跑舊版的節點上儲存仍可使用，但每次讀取設定都會印出 `unable to parse value of 'target': unexpected property 'target'`，`pvesm`、`qm` 的輸出裡也會出現。**只要那個節點寫入 `storage.cfg`（`pvesm set` 或在 GUI 修改任何一個儲存），`target` 就會被悄悄拿掉，所有節點上的保護同時消失**。已升級的節點會由下面提到的每日檢查再次回報缺少這個值。
+
+**注意事項**：
+- `target` 是 Proxmox VE 內建 iSCSI 儲存類型的屬性。SAN 檢視讀的正是這個名稱，所以本外掛沿用同名屬性。對這個類型的儲存，Proxmox VE 其他地方都不會讀它。
+- 它不影響外掛登入或映射 LUN 的方式，那些一律使用 ONTAP 回報的 target 名稱。
+- 外掛每天在每個節點上比對一次 SVM 的 target 名稱。值設錯，或在有 SAN 檢視的 Proxmox VE 上沒有設定，都會寫入日誌（syslog 標籤 `pve-storage-netapp`），並附上完整的 `pvesm set` 指令。Proxmox VE 9.0 到 9.2 沒有 SAN 檢視，所以沒設定時不會提示。
+- **FC**：FC LUN 沒有 target IQN，SAN 檢視完全無法得知哪些 FC LUN 屬於本外掛。FC 儲存請勿從 SAN 檢視抹除 NETAPP LUN，詳見疑難排解文件。
+
 ### 憑證處理
 
 **自 0.2.28 起**，ONTAP API 密碼存放於 `/etc/pve/priv/storage/<storeid>.pw`（權限 `0600`，擁有者 `root`），與其餘儲存設定分開。這與 Proxmox VE 內建的 PBS、CIFS 外掛採用同一個位置與機制。

@@ -2,6 +2,40 @@
 
 All notable changes to the NetApp ONTAP Storage Plugin for Proxmox VE are documented here.
 
+## [0.2.33] - 2026-12-23
+
+Proxmox VE 9.3 follow-up. Checked against the official storage `ApiChangeLog` and by loading the plugin against the unpacked 9.3 packages (pve-manager 9.3.1, libpve-storage-perl 9.1.26). First reported by the sibling **jt-pve-storage-dellemc** project.
+
+### "implementing an older storage API" on Proxmox VE 9.3, and on updated 9.2 nodes
+
+Proxmox VE 9.3 raised the storage API to version 17. The plugin claimed at most 15, so every load of `PVE::Storage` (each `pvedaemon`, `pvestatd`, `pveproxy` start, and every `pvesm` or `qm` command, where it lands in front of the command's own output) printed the warning. 9.2 nodes already updated to libpve-storage-perl 9.1.12-9.1.16 (version 16) printed it too. Versions 16 and 17 need no change in this plugin: the new format helpers are only called by base implementations it overrides, and returning `images` from `parse_volname` stays valid. The plugin now reports up to 17 and still negotiates down on older nodes (verified against 9.0.16 through 9.1.26).
+
+### `volume_import` accepted a stream that ended early
+
+The import wrote the stream with `dd` and never checked how many bytes arrived. `dd` takes any end of its input as success, so a raw+size stream cut off before the byte count in its header (a dropped remote-migration tunnel, a killed sender) was accepted, leaving a partially written disk under a valid volume ID. The import now refuses a stream that delivers fewer **or more** bytes than announced, or whose byte count it cannot read, and removes the half-written volume on ONTAP and on the host. Proxmox VE 9.3 added the same check to its own import path. The plugin's own check covers 9.0 to 9.2 as well.
+
+### The Proxmox VE 9.3 SAN view can wipe this plugin's LUNs
+
+9.3 adds **Node > SAN**, which can wipe a LUN or create a volume group on it. It considers a LUN in use only if it recognises the owner (LVM, an iSCSI storage's `target`, NVMe-oF, an LVM base volume) or if a process on **that node** holds it open. There is no way for a third-party plugin to claim its LUNs. Since every LUN is mapped to every node, a running guest's disk looks unused on all the other nodes, and so does every stopped guest's disk. The same check is the only guard on every operation that creates a volume group on a SAN LUN: an LVM storage with a base LUN (Add Shared LVM, `pvesm add lvm --base`), Node > Disks > LVM and LVM-Thin, and Ceph OSD creation. Add Shared LVM pointed at the SVM's target lists every VM disk of this storage as a candidate.
+
+The plugin now accepts `target`, the in-tree iSCSI property the SAN view reads. Set it to the SVM's iSCSI target IQN and the SAN view refuses to wipe these LUNs:
+
+```bash
+pvesm set <storeid> --target <SVM target IQN>
+```
+
+Once a day per node the plugin compares it with the target name ONTAP reports. It logs a wrong value, or a missing one on a Proxmox VE that has the SAN view, together with the exact command. It adds no ONTAP query and never writes the configuration itself. **Set `target` only after every node runs 0.2.33**: an older plugin prints `unexpected property 'target'` on every configuration read and drops the property whenever that node writes `storage.cfg`. **FC has no equivalent**: the SAN view cannot be told about FC LUNs, so do not wipe NETAPP LUNs there on an FC storage. See the Configuration Reference and the Troubleshooting guide, which also covers the cluster-wide multipath management new in 9.3.
+
+### Add and edit the storage in the Proxmox VE 9.3 Web UI
+
+Proxmox VE 9.3 builds the Add/Edit dialog of a third-party storage from metadata the plugin provides. Without it, the type was listed under Datacenter > Storage > Add > Custom Plugins as `netappontap` with every field named after its raw key, and the timeouts mixed in with the connection settings. The plugin now provides a display name (**NetApp ONTAP**), a label for each of its options, and an **Advanced** section for the timeouts, deadlines, safety switches, `ontap-cluster-name` and `target`. `shared` is hidden, since this storage type is always shared. Proxmox VE 9.0 to 9.2 ignore the metadata, so nothing changes there; nothing is written to `storage.cfg`, so a mixed cluster is not affected either.
+
+### Also
+
+- The code comment and project notes had storage API versions 14 and 15 swapped. Per `ApiChangeLog`, 14 added `get_identity()` and 15 added `volume_resize()`'s `$snapname`. Both were implemented, so this is a documentation fix only. The 0.2.23 entry below has the same swap.
+
+**Testing:** `make test` 6/6, units **421/421** on Proxmox VE 9.2 and on a node upgraded to 9.3.1 (new `tests/pve93_compat.t`, 58, also under `perl -T`, including the dialog metadata as the 9.3 API builds it; it fails 36 against 0.2.32), `api()` equal to APIVER with no warning on ten libpve-storage-perl versions from 9.0.16 to 9.1.26, and the 9.3 SAN view refusing a NETAPP LUN only once `target` is set. **Not run: the functional suite against real ONTAP** (65 assertions, including the new truncated-import case) -- the lab ONTAP has been unreachable since 2026-11-09. Released without it because production clusters already on 9.3 need the API and `target` changes; the import check is covered by unit tests that drive it through real pipes. See the Testing guide, Release Test Results.
+
 ## [0.2.32] - 2026-11-02
 
 Two defects in the health checks that run inside `status()`, found on a customer FAS after an ONTAP firmware update. No change to any data path.

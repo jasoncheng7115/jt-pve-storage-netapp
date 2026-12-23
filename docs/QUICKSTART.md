@@ -29,17 +29,10 @@ All plugin-specific properties use the `ontap-` prefix to avoid conflicts with o
 - `ontap-username` (not `username`)
 - etc.
 
-### Web UI Limitation
-**Note:** Due to Proxmox VE architecture, custom storage plugins do NOT appear in the Web UI "Add Storage" dropdown menu. This is a known limitation of the PVE plugin system where the Web UI JavaScript has hardcoded storage types.
+### Web UI
+**Proxmox VE 9.3 and later:** the storage can be added and edited in the Web UI. Datacenter > Storage > Add lists it under **Custom Plugins** as **NetApp ONTAP** (0.2.33 or later; older plugin versions show the bare type name `netappontap` and unlabelled fields). The management address, SVM, aggregate and username can only be set when the storage is created, as with `pvesm`. The timeouts, deadlines, safety switches, `ontap-cluster-name` and `target` are under **Advanced**. The password field is left empty when editing, and empty means unchanged. The same rule as on the command line applies to `target`: set it only after every node runs 0.2.33 or later (see the Configuration Reference).
 
-**What works:**
-- CLI commands (`pvesm add`, `pvesm status`, etc.) - **Full support**
-- Web UI storage list - Shows existing storage after adding via CLI
-- Web UI VM disk selection - Works for VMs using this storage
-- Web UI status display - Shows capacity and status
-
-**What doesn't work:**
-- Web UI "Add Storage" dropdown - Plugin not listed (must use CLI)
+**Proxmox VE 9.0 to 9.2:** custom storage plugins do NOT appear in the "Add Storage" menu, because the Web UI of those versions knows only its built-in storage types. Add the storage with `pvesm add`. After that it appears in the storage list, the VM disk selection and the status display as usual.
 
 ---
 

@@ -2031,6 +2031,8 @@ done
 # 載入時噴出「implementing an older storage API」警告。
 ```
 
+0.2.33 起，APIVER 16／17 的版本對照改由 39.1 涵蓋（9.1.16 以上需要一起解開較新的 libpve-common-perl）。
+
 ### 31.3 PVE 9 儲存 API 契約檢查（核心）
 
 ```bash
@@ -2818,6 +2820,179 @@ grep -cF 'Seen on two checks' $S # 預期：2（兩則 LIF 訊息）
 
 ---
 
+## 39. Proxmox VE 9.3：storage API 17、SAN 檢視、被截斷的匯入（0.2.33）
+
+Proxmox VE 9.3（pve-manager 9.3.1、libpve-storage-perl 9.1.26）把 storage API 升到 APIVER 17／APIAGE 8。比對依據是官方 `ApiChangeLog`，並把外掛載入到解開的 9.3 套件上實測，沒有升級任何節點。最早由姊妹專案 `jt-pve-storage-dellemc` 回報。
+
+1. **API 版本**。`APIVERSION_MAX` 停在 15 時，9.3 每次載入 `PVE::Storage` 都會印出「implementing an older storage API」；已更新到 libpve-storage-perl 9.1.12-9.1.16（APIVER 16）的 9.2 節點也一樣。16 和 17 的變動都不需要改程式（見 `APIVERSION_MAX` 上方的註解），所以上限改為 17。程式註解和 CLAUDE.md 把 14 和 15 寫反了：依 ApiChangeLog，14 是 `get_identity()`，15 是 `volume_resize()` 的 `$snapname`。
+2. **`volume_import` 會接受被截斷的串流**。原本執行 `dd ... status=none`，而 dd 只要輸入結束就當作成功。所以 raw+size 串流如果在標頭宣告的位元組數之前就結束（例如遠端遷移的通道中斷），會在一個有效的 volid 下留下寫到一半的磁碟。現在由 `_import_raw_stream()` 解析 dd 回報的位元組數；串流比宣告的**短或長**、或讀不到位元組數，都會拒絕。9.3 在自己的匯入路徑加了同樣的檢查。
+3. **9.3 的 SAN 檢視會讓本外掛的 LUN 可以被抹除**。請見 CONFIGURATION_zh-TW.md 的 `target` 選項。現在可以設定 `target`（內建 iSCSI 的屬性）；外掛每天和 ONTAP 回報的 target 名稱比對一次，沒有設定或設錯時寫入日誌並附上完整指令。不增加任何 ONTAP 查詢，也不寫入設定。
+4. **9.3 的 Web UI 對話框**。9.3 會在「資料中心 > 儲存 > 新增 > Custom Plugins」列出第三方儲存類型，並依 `GET /plugins/storage/plugin` 產生對話框：`plugindata()` 的 `meta.display-name`、`advanced-properties`、`hidden-properties`，以及每個屬性的 `title`。外掛原本都沒有提供，所以類型顯示為 `netappontap`，欄位標籤是原始鍵名。9.0-9.2 不會讀這些資料，而 `title` 從 libpve-common-perl 9.0.6 起就是合法的 schema 關鍵字。
+
+### 39.1 `api()` 對每個 APIVER 邊界（不需要 ONTAP）
+
+9.1.16 起的版本需要比 9.2 節點更新的 libpve-common-perl 和 pve-cluster，所以一起解到同一棵目錄：
+
+```bash
+W=$(mktemp -d); cd $W
+apt-get download libpve-common-perl pve-cluster libpve-cluster-perl >/dev/null 2>&1   # 9.3 versions
+for v in 9.0.16 9.1.2 9.1.3 9.1.5 9.1.6 9.1.11 9.1.12 9.1.16 9.1.18 9.1.26; do
+    apt-get download libpve-storage-perl=$v >/dev/null 2>&1
+    rm -rf t; mkdir t
+    case $v in 9.1.16|9.1.18|9.1.26) for d in libpve-common-perl_*.deb pve-cluster_*.deb libpve-cluster-perl_*.deb; do dpkg-deb -x $d t; done;; esac
+    dpkg-deb -x libpve-storage-perl_${v}_all.deb t
+    OUT=$(cd /root/jt-pve-storage-netapp && PERL5LIB=$W/t/usr/share/perl5 perl -Ilib -MPVE::Storage \
+          -e 'printf "APIVER=%d api=%d", PVE::Storage::APIVER(), PVE::Storage::Custom::NetAppONTAPPlugin->api()' 2>&1)
+    echo "$v $(echo "$OUT" | grep -o 'APIVER=[0-9]* api=[0-9]*') warnings=$(echo "$OUT" | grep -c 'NetAppONTAPPlugin.*older storage API')"
+done
+cd /; rm -rf $W
+# 預期每一列 api 等於 APIVER，且 warnings=0：
+#   9.0.16 / 9.1.2             -> 13      9.1.12 / 9.1.16 -> 16
+#   9.1.3  / 9.1.5             -> 14      9.1.18 / 9.1.26 -> 17   (Proxmox VE 9.3)
+#   9.1.6  / 9.1.11            -> 15
+```
+
+`tests/audit_fixes.t` 第 1 節用替換過的 APIVER 斷言同樣的結果，包含 18 -> 17（不超過外掛實作的版本）。
+
+### 39.2 單元測試（不需要 ONTAP）
+
+```bash
+prove tests/pve93_compat.t                  # 預期：Tests=58，全部成功
+                                            #  （9.0-9.2 上 6 項略過：沒有外掛中繼資料 API）
+perl -T -Ilib tests/pve93_compat.t | tail -1   # 預期：1..58，沒有 "not ok"（taint mode）
+```
+
+涵蓋：剛好 1 MiB + 1 byte 的串流會完整寫入；少一個 byte、提早中斷、標頭之後完全沒有資料的串流，都以 `stream ended after X of Y bytes` 拒絕；比宣告長的串流也拒絕；dd 沒有回報位元組數時視為失敗；`_check_san_target` 在 `target` 相符時不出聲，沒有設定（只在有 SAN 檢視時）或設錯時每 24 小時提示一次，ONTAP 沒有回報 target 名稱時不出聲；靜態守門檢查 `options()`／`properties()`、`volume_import`，並確認這項檢查從不查詢 ONTAP、從不寫入設定、只在 `activate_storage` 的 iSCSI 分支執行；對話框中繼資料（顯示名稱、每個自有屬性都有 title、advanced／hidden 清單只列 `options()` 裡的鍵、必填選項不隱藏、`shared` 隱藏），以及在 9.3 上由真正的 `PVE::API2::Plugins::Storage::Plugin` 產生的相同值。
+
+**負向對照**，對 0.2.32：
+
+```bash
+D=$(mktemp -d); git -C github archive 0.2.32-1 lib | tar -x -C $D
+mkdir $D/tests && cp tests/pve93_compat.t $D/tests/
+(cd $D && perl tests/pve93_compat.t 2>/dev/null | grep -c '^not ok')
+# 預期：9.3 上 36，9.2 上 32（對 9.3 中繼資料 API 的 4 項在 9.2 略過）
+rm -rf $D
+```
+
+整套單元測試也要對解開的 9.3 函式庫再跑一次（`PERL5LIB=<tree>/usr/share/perl5 perl tests/<file>.t`），每個檔案都必須原樣通過。
+
+### 39.3 只有設定 `target`，SAN 檢視才會拒絕本外掛的 LUN（不寫入 ONTAP）
+
+全程唯讀：使用 9.3 目錄裡的 `scan_luns` 和 `assert_lun_unreferenced`，`target` 只設定在記憶體中。節點上需要看得到一顆 NETAPP LUN。
+
+```bash
+T=<9.3 tree>/usr/share/perl5         # from 39.1
+IQN=$(iscsiadm -m session | awk '/netapp/ {print $4; exit}')
+cd /root/jt-pve-storage-netapp && PERL5LIB=$T perl -Ilib -e '
+use PVE::Storage; use PVE::Storage::SAN;
+{ no warnings "redefine"; *PVE::Storage::LVMPlugin::lun_volume_groups = sub { [] }; }   # 原因見下方
+my $iqn = shift; my $cfg = PVE::Storage::config();
+my ($lun) = grep { ($_->{vendor}//"") =~ /NETAPP/ } @{ PVE::Storage::SAN::scan_luns($cfg) } or die "no NETAPP LUN\n";
+my $try = sub { eval { PVE::Storage::SAN::assert_lun_unreferenced($cfg, $lun) }; $@ ? "REFUSED - $@" : "allowed\n" };
+print "without target: ", $try->();
+$_->{type} eq "netappontap" and $_->{target} = $iqn for values %{$cfg->{ids}};
+print "with target:    ", $try->();
+$_->{type} eq "netappontap" and $_->{target} = "iqn.wrong" for values %{$cfg->{ids}};
+print "wrong target:   ", $try->();' "$IQN" 2>&1 | grep -v 'older storage API'
+# 預期：
+#   without target: allowed
+#   with target:    REFUSED - cannot use '/dev/mapper/<wwid>' - storage '<id>' serves images from this target
+#   wrong target:   allowed
+```
+
+VG 探測（`lun_volume_groups`）會被替換掉，因為它會對裝置執行 `pvs`。如果 NETAPP map 已經沒有可用路徑（例如 ONTAP 斷線後的殘留裝置，0.2.33 測試時 lab 節點就是這樣），`pvs` 會卡住，直到 multipath 停止 queueing。VG 探測在 target 檢查之前執行，而且不是這項測試要驗證的東西。
+
+### 39.4 9.2 和 9.3 的新增／修改 API 都接受 `target`
+
+```bash
+cd /root/jt-pve-storage-netapp; for L in "" "<9.3 tree>/usr/share/perl5"; do
+PERL5LIB=$L perl -Ilib -e '
+use PVE::Storage; use PVE::API2::Storage::Config; use PVE::JSONSchema;
+my $m = PVE::API2::Storage::Config->map_method_by_name("update");
+for my $k (qw(target bogus)) {
+  my $p = { storage => "netapp1", $k => "iqn.x" }; $p->{type} = $m->{resolve_type}->($p) if $m->{resolve_type};
+  eval { PVE::JSONSchema::validate($p, $m->{parameters}) }; print "$k: ", ($@ ? "rejected" : "accepted"), "\n" }' 2>&1 | grep -v 'older storage API'
+done
+# 兩者皆預期：target: accepted／bogus: rejected
+```
+
+接著在安裝新套件後實測：`pvesm set netapp1 --target <IQN>` 必須成功，`grep -A12 '^netappontap: netapp1' /etc/pve/storage.cfg` 必須看得到這個值，`pvesm set netapp1 --delete target` 必須能再移除它。
+
+### 39.5 真 ONTAP 上的截斷串流
+
+```bash
+perl tests/sim_export_import.pl
+# 預期：12 passed, 0 failed。0.2.33 新增：
+#   ok   - TRUNCATED stream is REFUSED
+#   ok   -   half-written volume removed on ONTAP
+#   ok   -   no new NETAPP multipath map left on the host (0)
+#   ok   -   no new NETAPP sd path left in /sys/block ()
+```
+
+標頭宣告 4 MiB，送出端在 1 MiB 之後就停止。匯入失敗後走 `free_image()`，所以適用 v0.2.14 的主機端殘留斷言。
+
+### 39.6 日誌提示，端到端（真 ONTAP，`pvestatd`）
+
+```bash
+S=netapp1; R=/var/run/pve-storage-netapp
+pvesm set $S --delete target 2>/dev/null; rm -f "${R:?}"/"${S:?}"-san-target
+systemctl restart pvestatd; sleep 30
+journalctl -t pve-storage-netapp --since "-1min" | grep -c "'target'"
+# Proxmox VE 9.0-9.2 預期：0（沒有 SAN 檢視，不需要提示）
+# Proxmox VE 9.3 預期：     1，結尾為 "Fix: pvesm set netapp1 --target iqn...."
+pvesm set $S --target iqn.wrong; rm -f "${R:?}"/"${S:?}"-san-target; sleep 30
+journalctl -t pve-storage-netapp --since "-1min" | grep "'target' is 'iqn.wrong'"
+# 預期：一行，列出 SVM 實際的 target 和修正指令
+pvesm set $S --target "$(iscsiadm -m session | awk '/netapp/ {print $4; exit}')"
+```
+
+### 39.7 靜態守門
+
+```bash
+S=lib/PVE/Storage/Custom/NetAppONTAPPlugin.pm
+grep -cF 'use constant APIVERSION_MAX => 17;' $S   # 預期：1
+awk '/^sub (volume_import|_import_raw_stream) \{/,/^\}/' $S | grep -cF 'status=none'
+                                                  # 預期：0（0.2.32 為 1；volume_export
+                                                  #  保留 status=none 是正當的）
+grep -cF '_import_raw_stream($fh, $file, $stream_size)' $S   # 預期：1
+grep -cF '_check_san_target($storeid, $scfg, $portals->[0]{target})' $S   # 預期：1
+grep -cF "meta => { 'display-name' => 'NetApp ONTAP' }" $S   # 預期：1（0.2.32 為 0）
+```
+
+### 39.8 9.3 的 Web UI 對話框
+
+在已安裝 0.2.33 的 9.3 節點上執行（`dpkg -i` 之後 `systemctl restart pvedaemon pveproxy`）。先看對話框讀到的中繼資料：
+
+```bash
+pvesh get /plugins/storage/plugin/netappontap --output-format json | perl -MJSON::PP -0e '
+my $m = decode_json(<STDIN>); my $s = $m->{schema};
+print "display-name: $m->{q(display-name)}\n";
+print "advanced: ", join(" ", sort grep { $s->{$_}{q(x-advanced)} } keys %$s), "\n";
+print "hidden: ",   join(" ", sort grep { $s->{$_}{q(x-hidden)} } keys %$s), "\n";
+print "untitled: ", join(" ", sort grep { !defined $s->{$_}{title} } keys %$s), "\n"'
+# 預期：
+#   display-name: NetApp ONTAP
+#   advanced: ontap-activate-deadline ontap-cluster-name ontap-delete-deadline
+#             ontap-device-timeout ontap-inuse-io-check ontap-portal-probe-timeout
+#             ontap-purge-recovery-queue ontap-status-timeout target
+#   hidden: shared
+#   untitled:            （空的）
+```
+
+接著在瀏覽器（資料中心 > 儲存）：
+
+| 檢查 | 預期 |
+|---|---|
+| 新增 > Custom Plugins | 列出 **NetApp ONTAP**；儲存清單的類型欄也顯示同一個名稱 |
+| 新增對話框 | 標籤與 `title` 相同；管理位址、SVM、aggregate、使用者名稱、密碼、協定、精簡配置、igroup 模式、SSL 驗證在主區；沒有「共用」核取方塊 |
+| 勾選「進階」 | 顯示上面列出的九個選項 |
+| 編輯既有儲存 | 管理位址、SVM、aggregate、使用者名稱為唯讀；密碼欄位是空的 |
+| 編輯時改 `ontap-thin`、密碼留空、按確定 | `sha256sum /etc/pve/priv/storage/<storeid>.pw` 不變；儲存維持啟用 |
+
+9.2 節點上沒有任何變化：「新增」選單仍然不會列出這個類型。
+
+---
+
 ## 清除
 
 ```bash
@@ -2843,6 +3018,24 @@ pvesm list $STORAGE
 ## 發佈測試結果
 
 每次發佈前都必須通過上述所有測試。結果記錄如下。
+
+### v0.2.33-1 Proxmox VE 9.3（2026-12-23）
+
+**狀態**：發布時**未執行**功能測試。lab ONTAP 約從 2026-11-09 起，所有節點都連不上（管理位址和兩個 iSCSI 位址都是 `No route to host`，ARP 查不到）。已經升到 Proxmox VE 9.3 的正式叢集，每個任務都會記錄「implementing an older storage API」，也沒有辦法保護 NETAPP LUN 不被 9.3 的 SAN 檢視和建立 volume group 的操作動到，因此由維護者決定先發布。環境：pc-pve1 為 Proxmox VE 9.3.1（pve-manager 9.3.1，libpve-storage-perl 9.1.26，APIVER 17）；pc-pve2 為 Proxmox VE 9.2（libpve-storage-perl 9.1.6，APIVER 15）。
+
+| 測試 | 結果 |
+|------|------|
+| `make test` | 6/6 PASS |
+| `tests/audit_fixes.t` | 266/266 PASS |
+| `tests/health_checks.t` | 49/49 PASS |
+| `tests/pve93_compat.t`（新增） | 9.3.1 上 58/58 PASS，`perl -T` 下也通過；9.2 上 52 項通過、6 項略過；**對 0.2.32 在 9.3 上失敗 36 項、在 9.2 上失敗 32 項**（反向對照） |
+| `tests/status_timeout.t` · `stale_sd_reaper.t` · `activate_budget.t` | 20/20 · 20/20 · 8/8 PASS |
+| `tests/sim_functional.pl` · `sim_snapshot_safety.pl` · `cleanup_load.pl` · `sim_export_import.pl`（真 ONTAP） | **未執行**（ONTAP 連不上） |
+| **單元／功能** | **421/421 · 未執行（預期 65）** |
+
+第 39 節依文件執行：39.1（libpve-storage-perl 從 9.0.16 到 9.1.26 每個版本，`api()` 都等於 APIVER 且沒有警告）、39.2、39.3（9.3 的 SAN 檢視只有在設定 `target` 之後才拒絕 NETAPP LUN）、39.4（9.2 和 9.3 的新增／更新 API 都接受 `target`）、39.7（靜態檢查），以及 39.8 的中繼資料指令（`pvesh get /plugins/storage/plugin/netappontap` 回傳顯示名稱、9 個進階選項、隱藏的 `shared`，且沒有缺標籤的屬性）。
+
+**未執行**：39.5（對真 ONTAP 的截斷匯入，含主機端斷言）、39.6（`pvestatd` 下每日的 `target` 提示）、39.8 的瀏覽器項目（需要先安裝套件），以及四支功能測試腳本。有 ONTAP 可用時第一時間補跑，結果記在這裡。
 
 ### v0.2.32-1 status() 路徑的健康檢查（2026-11-02）
 

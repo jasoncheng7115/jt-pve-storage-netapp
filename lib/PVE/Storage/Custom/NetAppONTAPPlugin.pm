@@ -86,18 +86,35 @@ use PVE::Storage::Custom::NetAppONTAP::FC qw(
 # supported range differs per package version (verified by unpacking each
 # libpve-storage-perl from the official repository):
 #
-#   libpve-storage-perl 9.0.16 - 9.1.2 : APIVER 13, APIAGE 4  (accepts 9..13)
-#   libpve-storage-perl 9.1.3  - 9.1.5 : APIVER 14, APIAGE 5  (accepts 9..14)
-#   libpve-storage-perl 9.1.6+         : APIVER 15, APIAGE 6  (accepts 9..15)
+#   libpve-storage-perl 9.0.16 - 9.1.2  : APIVER 13, APIAGE 4  (accepts 9..13)
+#   libpve-storage-perl 9.1.3  - 9.1.5  : APIVER 14, APIAGE 5  (accepts 9..14)
+#   libpve-storage-perl 9.1.6  - 9.1.11 : APIVER 15, APIAGE 6  (accepts 9..15)
+#   libpve-storage-perl 9.1.12 - 9.1.16 : APIVER 16, APIAGE 7  (accepts 9..16)
+#   libpve-storage-perl 9.1.18+         : APIVER 17, APIAGE 8  (accepts 9..17)
+#                                         (Proxmox VE 9.3)
 #
 # A hardcoded 15 would be REJECTED on PVE 9.0/9.1.0-9.1.5; a hardcoded 13 loads
-# everywhere in 9.0-9.2 but spams the "older storage API" warning on 9.1.3+.
+# everywhere in 9.0-9.3 but spams the "older storage API" warning on 9.1.3+.
 # So report the highest version we implement that the running PVE understands.
 # This is safe because api() is only a load-time gate plus a warning: PVE always
 # calls plugin methods with its own current signature regardless of what api()
-# returned, and the APIVER 14/15 deltas relevant to this plugin (volume_resize's
-# $snapname parameter, get_identity) are both implemented below.
-use constant APIVERSION_MAX => 15;
+# returned.
+#
+# Deltas (from pve-storage's ApiChangeLog) and how this plugin meets them:
+#   14: get_identity() -- implemented below.
+#   15: volume_resize() gains $snapname -- we refuse it (no
+#       snapshot-as-volume-chain support); volume_snapshot_info() may report
+#       'virtual-size', which only volume-chain storages need.
+#   16: volname_for_format() / get_parsed_format() & co. -- only the BASE
+#       alloc_image() and rename_volume() call them; we override both and never
+#       call SUPER, so they never run for this plugin.
+#   17: vtypes vm-vol / vm-state / ct-vol -- parse_volname() keeps returning
+#       'images', which ApiChangeLog explicitly allows and which
+#       PVE::Storage::Common::vtype_matches()/content_allows() accept wherever a
+#       guest volume is expected. We add none of the new content types, so no
+#       finer vtype is required. 'isolate-properties' is not used (PVE before 9.3
+#       rejects it, and we use the in-tree 'target' property, see options()).
+use constant APIVERSION_MAX => 17;
 use constant APIVERSION_MIN => 9;
 
 # Kept for backwards compatibility with anything that referenced the old
@@ -157,59 +174,91 @@ sub plugindata {
         'sensitive-properties' => {
             'ontap-password' => 1,
         },
+        # Proxmox VE 9.3 builds the Add/Edit dialog of a third-party storage
+        # from GET /plugins/storage/plugin: the display name, each property's
+        # 'title' as its label, and these two lists. Older versions never read
+        # them (they have no such dialog, and plugindata() is only ever read by
+        # key), and 'title' is a schema keyword since 9.0.
+        'advanced-properties' => {
+            map { $_ => 1 } qw(
+                ontap-cluster-name
+                ontap-device-timeout ontap-portal-probe-timeout
+                ontap-status-timeout ontap-activate-deadline
+                ontap-inuse-io-check ontap-delete-deadline
+                ontap-purge-recovery-queue
+                target
+            )
+        },
+        # Always forced to 1: this type is in @SHARED_STORAGE, so the checkbox
+        # would change nothing.
+        'hidden-properties' => {
+            shared => 1,
+        },
+        meta => { 'display-name' => 'NetApp ONTAP' },
     };
 }
 
 sub properties {
     return {
         'ontap-portal' => {
+            title => "Management Address",
             description => "NetApp ONTAP management IP address or hostname.",
             type => 'string',
         },
         'ontap-svm' => {
+            title => "SVM",
             description => "Storage Virtual Machine (SVM/Vserver) name.",
             type => 'string',
         },
         'ontap-aggregate' => {
+            title => "Aggregate",
             description => "Aggregate name for volume creation.",
             type => 'string',
         },
         'ontap-username' => {
+            title => "Username",
             description => "API username for ONTAP REST API.",
             type => 'string',
         },
         'ontap-password' => {
+            title => "Password",
             description => "API password for ONTAP REST API.",
             type => 'string',
         },
         'ontap-ssl-verify' => {
+            title => "Verify SSL Certificate",
             description => "Verify SSL certificate.",
             type => 'boolean',
             default => 1,
         },
         'ontap-thin' => {
+            title => "Thin Provisioning",
             description => "Use thin provisioning for volumes.",
             type => 'boolean',
             default => 1,
         },
         'ontap-igroup-mode' => {
+            title => "igroup Mode",
             description => "igroup mode: 'per-node' or 'shared'.",
             type => 'string',
             enum => ['per-node', 'shared'],
             default => 'per-node',
         },
         'ontap-cluster-name' => {
+            title => "Cluster Name",
             description => "PVE cluster name for igroup naming.",
             type => 'string',
             optional => 1,
         },
         'ontap-protocol' => {
+            title => "Protocol",
             description => "SAN protocol: 'iscsi' or 'fc' (Fibre Channel).",
             type => 'string',
             enum => ['iscsi', 'fc'],
             default => 'iscsi',
         },
         'ontap-device-timeout' => {
+            title => "Device Timeout (s)",
             description => "Timeout in seconds for device discovery after LUN mapping.",
             type => 'integer',
             minimum => 10,
@@ -217,6 +266,7 @@ sub properties {
             default => 60,
         },
         'ontap-portal-probe-timeout' => {
+            title => "Portal Probe Timeout (s)",
             description => "Timeout in seconds for the TCP pre-check that"
                 . " skips unreachable iSCSI portals before iscsiadm"
                 . " discovery/login. Set to 0 to disable the pre-check"
@@ -228,6 +278,7 @@ sub properties {
             default => 2,
         },
         'ontap-status-timeout' => {
+            title => "Status Timeout (s)",
             description => "Per-call ONTAP REST timeout (seconds) used ONLY by"
                 . " the pvestatd health path (activate_storage/status), with no"
                 . " retry. Keeps a degraded ONTAP (e.g. one controller offline"
@@ -243,6 +294,7 @@ sub properties {
             default => 5,
         },
         'ontap-activate-deadline' => {
+            title => "Activation Deadline (s)",
             description => "Wall-clock budget (seconds) for the iSCSI"
                 . " discover/login loop in activate_storage. Once this budget"
                 . " is spent AND at least one portal is already logged in, the"
@@ -259,6 +311,7 @@ sub properties {
             default => 30,
         },
         'ontap-inuse-io-check' => {
+            title => "Cross-node I/O Check",
             description => "Before deleting a volume whose device is NOT mapped on"
                 . " this node, ask ONTAP whether the LUN is doing I/O and refuse the"
                 . " delete if it is. The host-side in-use check (mounts, swap, sysfs"
@@ -279,6 +332,7 @@ sub properties {
             default => 1,
         },
         'ontap-delete-deadline' => {
+            title => "Delete Deadline (s)",
             description => "Wall-clock budget (seconds) for the volume-delete retry"
                 . " loop in free_image. free_image runs inside PVE's cluster-wide"
                 . " storage lock, so a long retry loop blocks alloc/free for this"
@@ -291,6 +345,7 @@ sub properties {
             default => 300,
         },
         'ontap-purge-recovery-queue' => {
+            title => "Purge Own Recovery-Queue Clones",
             description => "Allow the plugin to purge its OWN already-deleted"
                 . " FlexClones from ONTAP's volume recovery queue when they block"
                 . " a snapshot or volume delete. A FlexClone that has been deleted"
@@ -338,6 +393,17 @@ sub options {
         'ontap-inuse-io-check' => { optional => 1 },
         'ontap-delete-deadline' => { optional => 1 },
         'ontap-purge-recovery-queue' => { optional => 1 },
+        # The in-tree iSCSI plugin's property, USED here (not declared -- a
+        # third-party plugin that re-declares an in-tree property is not loaded).
+        # Set it to the SVM's iSCSI target IQN. Proxmox VE 9.3's SAN view
+        # (PVE::Storage::SAN) treats a LUN reached through a target named in any
+        # storage's 'target' as in use: it refuses to wipe it or create a volume
+        # group on it, and shows the storage under used-by-storage. Without it,
+        # every LUN of this plugin that no process on THAT node holds open --
+        # a stopped guest's disk, or a running guest's disk on any node other
+        # than the one it runs on -- is offered for wiping. No other PVE code
+        # reads 'target' for a non-iscsi storage. See _check_san_target().
+        target               => { optional => 1 },
         nodes                => { optional => 1 },
         disable              => { optional => 1 },
         content              => { optional => 1 },
@@ -1066,6 +1132,10 @@ sub activate_storage {
                 . " bind this storage only to nodes that can reach it.";
             die "$msg\n";
         }
+
+        # Uses the target name already returned with the portals: no extra
+        # ONTAP call on the pvestatd path.
+        eval { _check_san_target($storeid, $scfg, $portals->[0]{target}); };
     }
 
     # Ensure igroup exists (common for both protocols)
@@ -1077,6 +1147,62 @@ sub activate_storage {
     eval { _assert_unique_ontap_namespace($storeid, $scfg, 1); };
 
     return 1;
+}
+
+# Proxmox VE 9.3 added a cluster-wide SAN view (Node > SAN) that can wipe a LUN
+# or create a volume group on it. Its "is this LUN in use?" test
+# (PVE::Storage::SAN::assert_lun_unreferenced) knows LVM volume groups, iSCSI
+# targets named in a storage's 'target', NVMe-oF subsystems and LVM base
+# volumes, and otherwise only "a process on THIS node has it open for writing".
+# There is no hook for a third-party plugin to claim its LUNs. Since a LUN is
+# mapped to every node (per-node igroups, for migration), a running guest's
+# disk looks unused on every node but the one it runs on.
+#
+# Setting 'target' to the SVM's target IQN makes the SAN view refuse those LUNs.
+# This helper only advises: it never writes storage.cfg (a poll path must not
+# take the cluster config lock). Once a day per storage and node it reports a
+# 'target' that does not match the SVM, and -- on a Proxmox VE that has the SAN
+# view -- a missing one, with the exact command. FC has no target IQN; the SAN
+# view cannot be told about FC LUNs at all (documented).
+my $SAN_TARGET_ADVICE_SECS = 86400;
+
+sub _pve_has_san_view {
+    return scalar(grep { !ref($_) && -e "$_/PVE/Storage/SAN.pm" } @INC) ? 1 : 0;
+}
+
+sub _check_san_target {
+    my ($storeid, $scfg, $ontap_target) = @_;
+
+    return if !defined($ontap_target) || !length($ontap_target);
+
+    my $configured = $scfg->{target};
+    return if defined($configured) && $configured eq $ontap_target;
+    return if !defined($configured) && !_pve_has_san_view();
+
+    my $stamp = _health_state_dir() . '/' . _storeid_filename_component($storeid)
+        . '-san-target';
+    my $last = (stat($stamp))[9] // 0;
+    return if (time() - $last) < $SAN_TARGET_ADVICE_SECS;
+    if (open(my $fh, '>', $stamp)) { close($fh); }
+
+    my $msg = defined($configured)
+        ? sprintf("Storage '%s': 'target' is '%s' but SVM '%s' serves iSCSI target '%s'. "
+            . "Proxmox VE's SAN view does not see this storage's LUNs as in use.",
+            $storeid, $configured, $scfg->{'ontap-svm'} // '', $ontap_target)
+        : sprintf("Storage '%s': 'target' is not set. Proxmox VE's SAN view (Node > SAN) "
+            . "then offers this storage's LUNs for wiping on every node where no process "
+            . "holds them open, including disks of guests running on another node.",
+            $storeid);
+    $msg .= sprintf(" Fix: pvesm set %s --target %s", $storeid, $ontap_target);
+
+    warn "$msg\n";
+    eval {
+        require Sys::Syslog;
+        Sys::Syslog::openlog("pve-storage-netapp", "pid", "daemon");
+        Sys::Syslog::syslog("warning", "%s", $msg);
+        Sys::Syslog::closelog();
+    };
+    return;
 }
 
 sub deactivate_storage {
@@ -2872,8 +2998,8 @@ sub volume_size_info {
 sub volume_resize {
     my ($class, $scfg, $storeid, $volname, $size, $running, $snapname) = @_;
 
-    # $snapname was added to this method in storage APIVER 14 (libpve-storage-perl
-    # 9.1.3+), where a non-undef value means "the snapshot itself is the resize
+    # $snapname was added to this method in storage APIVER 15 (libpve-storage-perl
+    # 9.1.6+), where a non-undef value means "the snapshot itself is the resize
     # target". PVE only passes it for storages using 'snapshot-as-volume-chain',
     # which this plugin does not declare -- but accept and reject it explicitly
     # rather than silently resizing the CURRENT volume, which would be a
@@ -3037,6 +3163,46 @@ sub volume_export {
     run_command(['dd', "if=$file", 'bs=64k', 'status=none'], output => '>&' . fileno($fh));
 }
 
+# Write the data of a 'raw+size' stream to $file and die unless it delivered
+# exactly the $size bytes its header announced. dd takes ANY end of its input as
+# success, so a stream cut off mid-transfer (a dropped remote-migration tunnel, a
+# killed sender) used to count as a completed import and leave a partially
+# written disk behind under a valid volid. Proxmox VE 9.3 added the same check to
+# its own import path (PVE::Storage::Plugin::import_raw_stream); 9.0-9.2 have no
+# such helper, so this one does not depend on it.
+#
+# "Could not tell" fails closed: without dd's summary we cannot prove the disk is
+# complete, and accepting it is exactly the defect this guards against. LC_ALL=C
+# pins the summary's wording.
+sub _import_raw_stream {
+    my ($fh, $file, $size) = @_;
+
+    my $copied;
+    {
+        local $ENV{LC_ALL} = 'C';
+        run_command(
+            ['dd', "of=$file", 'bs=64k', 'conv=fsync'],
+            input => '<&' . fileno($fh),
+            errfunc => sub {
+                my ($line) = @_;
+                if ($line =~ m/^(\d+) bytes?\b.*\bcopied\b/) {
+                    $copied = $1;
+                } elsif ($line !~ m/^\d+\+\d+ records (?:in|out)$/) {
+                    print STDERR "$line\n";
+                }
+            },
+        );
+    }
+
+    die "import: unable to verify the amount of imported data (no summary from dd)\n"
+        if !defined($copied);
+    die "import: stream ended after $copied of $size bytes\n" if $copied < $size;
+    die "import: stream has $copied bytes, but its header announced $size\n"
+        if $copied > $size;
+
+    return $copied;
+}
+
 sub volume_import {
     my ($class, $scfg, $storeid, $fh, $volname, $format, $snapshot, $base_snapshot,
         $with_snapshots, $allow_rename) = @_;
@@ -3106,8 +3272,7 @@ sub volume_import {
           . "$stream_size bytes -- writing it would TRUNCATE the image\n"
             if $dev_size < $stream_size;
 
-        run_command(['dd', "of=$file", 'bs=64k', 'conv=fsync', 'status=none'],
-            input => '<&' . fileno($fh));
+        _import_raw_stream($fh, $file, $stream_size);
 
         return "$storeid:$volname";
     };
@@ -3654,8 +3819,8 @@ sub rename_snapshot {
       . "(volume '$volname', '$source_snap' -> '$target_snap')\n";
 }
 
-# Unique identity for this storage instance (storage APIVER 15,
-# libpve-storage-perl 9.1.6+; exposed via GET /nodes/{node}/storage/{id}/identity).
+# Unique identity for this storage instance (storage APIVER 14,
+# libpve-storage-perl 9.1.3+; exposed via GET /nodes/{node}/storage/{id}/identity).
 # The SVM is the real administrative boundary on ONTAP -- two PVE storages that
 # share a portal but use different SVMs are genuinely different backing stores,
 # and two that share portal+SVM are the same one. The aggregate is deliberately

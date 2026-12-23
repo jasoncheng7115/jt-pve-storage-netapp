@@ -68,6 +68,10 @@ journalctl -xeu pvedaemon | grep -i "netapp\|plugin\|error"
 **Solution:**
 This warning is informational. The plugin will still work. To eliminate the warning, update to the latest plugin version.
 
+The plugin reports the highest storage API version that both it and the running Proxmox VE support, so the warning appears only when Proxmox VE is newer than the plugin. 0.2.33 supports up to APIVER 17 (Proxmox VE 9.3, libpve-storage-perl 9.1.18 and later). Proxmox VE 9.2 nodes updated to libpve-storage-perl 9.1.12 to 9.1.16 (APIVER 16) also showed the warning with 0.2.32 and earlier.
+
+After upgrading the plugin, run `systemctl restart pvedaemon pvestatd pveproxy` on every node. A `reload` does not load the new code.
+
 ---
 
 ## Storage Configuration Issues
@@ -488,6 +492,37 @@ done
 | Manual LVM disappears after `multipath -F` | `-F` flushed unused map on idle node | `systemctl reload multipathd` |
 | Migrating VM to "broken" node still shows storage offline | LVM plugin doesn't auto-rescan multipath | Same as above + `pvesm set <id> --disable 0` to re-activate |
 | Plugin orphans appear after deletion on remote node | Other nodes don't know LUN is gone | v0.2.2 handles automatically; older versions need manual cleanup |
+
+---
+
+## Proxmox VE 9.3: SAN View and Cluster Multipath
+
+### The SAN view offers this plugin's LUNs for wiping
+
+**Symptoms:** under **Node > SAN**, NETAPP LUNs that belong to this storage show `usage: unused`, no `used-by-storage`, `multipath: unmanaged`, and the **Wipe** and **Create volume group** actions are available.
+
+**Cause:** the SAN view (new in Proxmox VE 9.3) treats a LUN as in use if it holds an LVM volume group, if it is reached through an iSCSI target named in a storage's `target`, if it belongs to an NVMe-oF storage, if it is an LVM base volume, or if a process on **the node you are looking at** has it open for writing. Proxmox VE provides no way for a third-party plugin to claim its LUNs. In `per-node` igroup mode every LUN is mapped to every node, so on any node other than the one a guest runs on, that guest's disk looks unused. **Wiping it destroys the guest's disk.**
+
+**Solution (iSCSI):** set `target` to the SVM's iSCSI target IQN (see the `target` option in the Configuration Reference):
+
+```bash
+pvesm set <storeid> --target <SVM target IQN>
+```
+
+The SAN view then refuses to wipe these LUNs or create a volume group on them, and shows the storage as their owner. Since 0.2.33 the plugin logs the exact command once a day on every node where `target` is missing.
+
+Upgrade the plugin on **every** node to 0.2.33 first. A node running an older plugin prints `unexpected property 'target'` on every configuration read, and removes `target` from `storage.cfg` whenever it writes that file.
+
+**FC:** there is no equivalent. An FC LUN has no target IQN and the SAN view cannot be told which FC LUNs belong to this plugin. On an FC storage, never wipe or reuse a NETAPP LUN from the SAN view. Identify it on ONTAP first (`lun show -serial <serial>`, where the serial is part of the WWID).
+
+### Multipath drop-ins written by Proxmox VE
+
+Proxmox VE 9.3 can manage multipath cluster-wide. When an administrator uses it, it writes `/etc/multipath/conf.d/pve-defaults.conf` (`auto_resize grow_only`), `pve-overrides.conf` and `pve-aliases.conf`, and runs `multipathd reconfigure` from `pvestatd` when they change. This plugin's postinst writes only `/etc/multipath.conf` and never a `pve-*.conf` drop-in, so the two do not conflict. Two settings there do affect this plugin's devices:
+
+- **Do not add this plugin's LUNs to Proxmox VE's multipath list with an `alias`.** The plugin finds every device as `/dev/mapper/<wwid>`. An alias renames the map, and the plugin then cannot find the disk of a running guest. Adding a LUN without an alias does not affect the plugin, and it does not protect the LUN from being wiped either (only `target` does).
+- **The cluster-wide overrides apply to NETAPP devices too.** A multipath `overrides` section takes precedence over the NETAPP `device` section. Keep `no_path_retry` finite there, never `queue` (see Stale Multipath Devices above for why).
+
+`auto_resize grow_only` is compatible with the plugin, which still runs `multipathd resize map` itself after a resize.
 
 ---
 
